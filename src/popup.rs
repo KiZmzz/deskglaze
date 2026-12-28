@@ -1509,6 +1509,7 @@ impl App {
                 let Some(b) = inf.bright else { return 0.0 };
                 g.fill(R { h: 62.0, ..r }, g.soft(14.0), g.card());
                 g.text(t!("control.display"), R::new(r.x + 14.0, y + 6.0, 200.0, 18.0), 12.0, true, Al::L, g.fg());
+                g.text(&format!("{:.0}%", b * 100.0), R::new(r.x + cw - 64.0, y + 6.0, 50.0, 18.0), 11.5, false, Al::R, g.fg2());
                 slider(g, hits, r.x + 12.0, y + 28.0, cw - 24.0, b, 0xE706, Act::Bright);
                 70.0
             }
@@ -1555,6 +1556,7 @@ impl App {
                 let mr = R::new(r.x + cw - 60.0, y + 5.0, 48.0, 19.0);
                 g.text(if m { t!("control.unmute") } else { t!("island.mute") }, mr, 11.0, false, Al::R, g.accent);
                 hits.push((mr, Act::Mute));
+                if self.st.vol.is_some() { g.text(&format!("{:.0}%", v * 100.0), R::new(mr.x - 56.0, y + 6.0, 50.0, 18.0), 11.5, false, Al::R, g.fg2()); }
                 slider(g, hits, r.x + 12.0, y + 28.0, cw - 24.0, v, vol_glyph(self.st.vol), Act::Vol);
                 if extra > 0.0 {
                     for (k, (id, n, on)) in outs.iter().take(6).enumerate() {

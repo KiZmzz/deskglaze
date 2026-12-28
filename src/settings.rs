@@ -644,6 +644,7 @@ impl App {
             1 if self.cfg.dock => vec![t!("set.dock.size"), t!("set.behavior"), t!("set.show")],
             2 if self.cfg.bar => vec![t!("set.sec.main"), t!("set.look"), t!("set.sec.items"), t!("set.time"), t!("set.sec.tray")],
             APPS => vec![t!("set.sec.main"), t!("set.sec.content")],
+            SWITCHER => vec![t!("set.sec.main"), t!("switch.sec.cards"), t!("switch.sec.motion")],
             5 => vec![t!("set.icons.builtin"), t!("set.icons.dock"), t!("set.icons.folder")],
             9 => {
                 let mut v = vec![t!("set.sec.main"), t!("set.update"), t!("set.anim"), t!("bug.title")];
@@ -1718,27 +1719,38 @@ impl App {
 
     fn tab_switcher(&self, r: &mut Rows) {
         let ms = |v: f32| format!("{v:.0} ms");
-        r.head(t!("switch.title"));
-        r.switch(t!("switch.on"), t!("switch.on.sub"), self.cfg.switcher, Act::Toggle("switcher"));
-        if self.cfg.switcher && !crate::winkey::installed() && !cfg!(feature = "shot") { r.note(t!("switch.failed")); }
-        r.flip(t!("switch.same"), "switch_same");
-        r.flip(t!("switch.full"), "switch_full");
-        r.head(t!("switch.behave"));
-        r.slide(t!("switch.wait"), "switch_wait", ms);
-        r.flip(t!("switch.hold"), "switch_hold");
-        r.flip(t!("switch.nums"), "switch_nums");
-        r.head(t!("switch.filter"));
-        r.flip(t!("switch.here"), "switch_here");
-        r.flip(t!("switch.mon"), "switch_mon");
-        r.flip(t!("switch.min"), "switch_min");
-        r.head(t!("switch.layout"));
-        r.pick(t!("switch.view"), "switch_view", &[t!("switch.view.shot"), t!("switch.view.live"), t!("switch.view.icon")]);
-        if self.cfg.switch_view == 0 && !self.cfg.previews { r.note(t!("switch.view.off")); }
-        r.slide(t!("switch.width"), "switch_width", px);
-        r.slide(t!("switch.cols"), "switch_cols", px);
-        r.flip(t!("switch.badge"), "switch_badge");
-        r.flip(t!("switch.groups"), "switch_groups");
-        r.flip(t!("switch.tips"), "switch_tips");
+        if r.sec == 0 {
+            r.head(t!("switch.title"));
+            r.switch(t!("switch.on"), t!("switch.on.sub"), self.cfg.switcher, Act::Toggle("switcher"));
+            if self.cfg.switcher && !crate::winkey::installed() && !cfg!(feature = "shot") { r.note(t!("switch.failed")); }
+            r.flip(t!("switch.same"), "switch_same");
+            r.flip(t!("switch.full"), "switch_full");
+            r.head(t!("switch.behave"));
+            r.slide(t!("switch.wait"), "switch_wait", ms);
+            r.flip(t!("switch.hold"), "switch_hold");
+            r.flip(t!("switch.nums"), "switch_nums");
+            r.head(t!("set.hotkeys"));
+            self.hotkey_row(r,t!("switch.shortcut"),":switcher");
+            r.note(t!("switch.keys"));
+            r.note(t!("switch.search"));
+            return;
+        }
+        if r.sec == 1 {
+            r.head(t!("switch.filter"));
+            r.flip(t!("switch.here"), "switch_here");
+            r.flip(t!("switch.mon"), "switch_mon");
+            r.flip(t!("switch.min"), "switch_min");
+            r.head(t!("switch.layout"));
+            r.pick(t!("switch.view"), "switch_view", &[t!("switch.view.shot"), t!("switch.view.live"), t!("switch.view.icon")]);
+            if self.cfg.switch_view == 0 && !self.cfg.previews { r.note(t!("switch.view.off")); }
+            r.slide(t!("switch.width"), "switch_width", px);
+            r.slide(t!("switch.cols"), "switch_cols", px);
+            r.flip(t!("switch.badge"), "switch_badge");
+            r.flip(t!("switch.groups"), "switch_groups");
+            r.flip(t!("switch.tips"), "switch_tips");
+            return;
+        }
+        r.head(t!("switch.hovering"));
         r.flip(t!("switch.hover"), "switch_hover");
         if self.cfg.switch_hover { r.slide(t!("switch.peek"), "switch_peek", ms); }
         r.head(t!("switch.close"));
@@ -1747,10 +1759,6 @@ impl App {
             r.slide(t!("switch.secs"), "switch_secs", |v| format!("{v:.1} s"));
             if !crate::fade::on() { r.note(t!("switch.fx.off")); }
         }
-        r.head(t!("set.hotkeys"));
-        self.hotkey_row(r,t!("switch.shortcut"),":switcher");
-        r.note(t!("switch.keys"));
-        r.note(t!("switch.search"));
     }
 
     fn tab_keys(&self, r: &mut Rows) {
