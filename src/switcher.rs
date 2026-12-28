@@ -366,7 +366,7 @@ impl App {
             return None;
         }
         let panel = PANEL.load(SeqCst);
-        Some(unsafe {
+        let mon = Some(unsafe {
             if panel != 0 {
                 MonitorFromWindow(tasks::hw(panel), MONITOR_DEFAULTTONEAREST)
             } else {
@@ -375,7 +375,9 @@ impl App {
                 MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST)
             }
         }
-        .0 as isize)
+        .0 as isize);
+        // 这块屏上没有窗口时列出全部，免得按了没反应
+        mon.filter(|_| self.wins.iter().any(|w| self.switch_wants(w, mon)))
     }
     fn switch_wants(&self, w: &tasks::Win, mon: Option<isize>) -> bool {
         let h = tasks::hw(w.hwnd);
@@ -384,8 +386,8 @@ impl App {
             && mon.is_none_or(|m| unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) }.0 as isize == m)
     }
     pub fn switch_inventory(&self) {
-        let mon = self.switch_mon();
-        inventory(self.wins.iter().any(|w| self.switch_wants(w, mon)));
+        // 鼠标随时会换屏，能不能接管不看显示器筛选
+        inventory(self.wins.iter().any(|w| self.switch_wants(w, None)));
     }
     /// 0 抓好的画面，1 DWM 实时画面，2 应用图标。关掉窗口预览后不留画面，改用实时的
     pub(crate) fn switch_view(&self) -> u8 {
