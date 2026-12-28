@@ -141,6 +141,24 @@ impl Model {
         );
         self.index = 0;
     }
+    // Alt+反引号在当前高亮应用内切换，Alt+Tab 回到全部应用。保留搜索词和选中窗口。
+    pub fn change_scope(&mut self, same: bool) -> bool {
+        if same == self.filter.is_some() {
+            return false;
+        }
+        let selected = self.visible.get(self.index).copied();
+        self.filter = if same {
+            let Some(i) = selected else { return false };
+            Some(self.cards[i].key.clone())
+        } else {
+            None
+        };
+        self.find();
+        if let Some(i) = selected {
+            self.index = self.visible.iter().position(|&j| j == i).unwrap_or(0);
+        }
+        true
+    }
     pub fn step(&mut self, delta: isize) {
         let n = self.visible.len();
         if n > 0 {
@@ -194,6 +212,26 @@ mod tests {
         assert_eq!(m.index, 1);
         assert_eq!(Model::start(cards(), &[], 1, true, true).selected().unwrap().hwnd, 7);
         assert_eq!(Model::start(cards(), &[4], 0, false, false).index, 0);
+    }
+    #[test]
+    fn scope_switch_tracks_selection_in_filtered_results() {
+        let mut m = Model::start(cards(), &[], 1, false, false);
+        assert_eq!(m.selected().unwrap().hwnd, 2);
+        assert!(m.change_scope(true));
+        assert_eq!(m.visible, [1, 3, 5]);
+        m.step(1);
+        assert_eq!(m.selected().unwrap().hwnd, 4);
+        assert!(!m.change_scope(true));
+        assert!(m.change_scope(false));
+        m.step(-1);
+        assert_eq!(m.selected().unwrap().hwnd, 3);
+        assert!(m.change_scope(true));
+        m.query = "abc 2".into();
+        m.find();
+        assert!(m.visible.is_empty());
+        assert!(m.change_scope(false));
+        assert_eq!(m.query, "abc 2");
+        assert_eq!(m.selected().unwrap().hwnd, 2);
     }
     #[test]
     fn refresh_keeps_identity_and_skips_reused_handles() {

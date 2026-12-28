@@ -562,6 +562,19 @@ impl App {
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
         let session = self.session().unwrap();
         let m = &mut session.model;
+        if matches!(key, NEXT | PREV | SAME | SAME_BACK) {
+            let had_selection = m.selected().is_some();
+            if m.change_scope(matches!(key, SAME | SAME_BACK)) {
+                let delta = if matches!(key, PREV | SAME_BACK) { -1 } else { 1 };
+                if had_selection {
+                    m.step(delta);
+                }
+                session.skip_closing(delta);
+                session.shifts.clear();
+                session.dirty = None;
+                return self.switch_redraw();
+            }
+        }
         let old = m.index;
         match VIRTUAL_KEY(key) {
             VK_ESCAPE => return self.close_pop(),
