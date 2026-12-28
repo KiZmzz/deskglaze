@@ -1071,7 +1071,8 @@ impl App {
         };
         let (x, y) = if let Some((l, t, r, b)) = apps_box {
             (x.clamp(l - M, (r - w - M).max(l - M)), y.clamp(t - M, (b - h - M).max(t - M)))
-        } else if prefs && p.moving_prefs() {
+        } else if prefs && (p.moving_prefs() || (matches!(p.at, At::Free(..))
+            && self.prefs_title_visible(display, x + M, y + M, w))) {
             (x,y)
         } else if matches!(p.at, At::Free(..)) {
             (x.clamp(90.0 - fw, sw - 90.0), y.clamp(top - M, sh - 60.0))

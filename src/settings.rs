@@ -597,6 +597,16 @@ impl App {
             .map_or((self.id.as_str(),self.screen,self.scale), |v| (v.id.as_str(),v.screen,v.scale));
         (id, crate::prefs_geom::Screen { origin:(r.left,r.top), size:(r.right-r.left,r.bottom-r.top), scale })
     }
+    // 跨屏时标题栏可以分布在接缝两侧。只在所有屏幕上都抓不到标题栏时才需要移回工作区。
+    pub(crate) fn prefs_title_visible(&self, d: crate::prefs_geom::Screen, x: f32, y: f32, w: f32) -> bool {
+        let (left, top) = d.pixels((x, y));
+        let (right, bottom) = d.pixels((x + w, y + TOP));
+        let visible = |r: RECT| {
+            right.min(r.right) - left.max(r.left) >= (64. * d.scale).round() as i32
+                && bottom.min(r.bottom) - top.max(r.top) >= (12. * d.scale).round() as i32
+        };
+        visible(self.screen) || self.rest.iter().any(|v| visible(v.screen))
+    }
     pub fn prefs_room(&self) -> ((f32, f32), (f32, f32)) {
         let (id,d) = self.prefs_display();
         let (bar,dock) = self.cfg.on_screen(id);

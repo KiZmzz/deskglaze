@@ -131,13 +131,16 @@ pub fn run() {
                 if targets.is_empty() { say("跨屏自检跳过，需要两块屏幕".into()); return; }
                 targets.push((a.mon,a.screen,a.scale));
                 a.in_prefs(|a| {
-                    for (mon,r,scale) in targets {
+                    // 除常规落点外，在上下屏接缝附近松手，再检查重绘和最大化还原。
+                    for (mon,r,scale,y) in targets.into_iter().flat_map(|(mon,r,scale)| {
+                        [r.top+(r.bottom-r.top)/4, r.top+2, r.bottom-2].map(|y| (mon,r,scale,y))
+                    }) {
                         let Some(p) = &mut a.pop else {say("无法打开设置".into());return;};
                         let h=p.surf.hwnd;
                         p.grab=(p.surf.w/2,(32.*p.surf.scale).round() as i32);
                         p.base=gfx::R::new(0.5,32.,0.,0.);
                         p.drag=Some((Default::default(),popup::Act::WinMove));
-                        let pt=POINT{x:r.left+(r.right-r.left)/2,y:r.top+(r.bottom-r.top)/4};
+                        let pt=POINT{x:r.left+(r.right-r.left)/2,y};
                         a.win_drag_to(&popup::Act::WinMove,pt);
                         let Some(p) = &mut a.pop else {return};
                         p.drag=None;
@@ -150,7 +153,7 @@ pub fn run() {
                         let zoom=a.pop.as_ref().is_some_and(|p|p.zoom && p.surf.x>=r.left-32 && p.surf.x<r.right && p.surf.y>=r.top-32 && p.surf.y<r.bottom);
                         a.setting(popup::Act::Win(2));
                         let restored=a.pop.as_ref().is_some_and(|p|!p.zoom && (p.surf.x,p.surf.y)==pos);
-                        say(format!("跨屏 {r:?} 缩放={scale} 松手稳定={stable} 最大化={zoom} 还原={restored}"));
+                        say(format!("跨屏 {r:?} y={y} 缩放={scale} 松手稳定={stable} 最大化={zoom} 还原={restored}"));
                     }
                 });
                 a.rest.truncate(original);
