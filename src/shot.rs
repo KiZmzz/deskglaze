@@ -132,15 +132,26 @@ pub fn run() {
                 targets.push((a.mon,a.screen,a.scale));
                 a.in_prefs(|a| {
                     // 除常规落点外，在上下屏接缝附近松手，再检查重绘和最大化还原。
-                    for (mon,r,scale,y) in targets.into_iter().flat_map(|(mon,r,scale)| {
-                        [r.top+(r.bottom-r.top)/4, r.top+2, r.bottom-2].map(|y| (mon,r,scale,y))
-                    }) {
+                    let mut points = Vec::new();
+                    for &(mon,r,scale) in &targets {
+                        let x = r.left + (r.right-r.left)/2;
+                        points.push((mon,r,scale,x,r.top+(r.bottom-r.top)/4));
+                        for &(_,other,_) in &targets {
+                            let left = r.left.max(other.left);
+                            let right = r.right.min(other.right);
+                            if right <= left { continue; }
+                            let seam_x = left + (right-left)/2;
+                            if other.bottom == r.top { points.push((mon,r,scale,seam_x,r.top+2)); }
+                            if other.top == r.bottom { points.push((mon,r,scale,seam_x,r.bottom-2)); }
+                        }
+                    }
+                    for (mon,r,scale,x,y) in points {
                         let Some(p) = &mut a.pop else {say("无法打开设置".into());return;};
                         let h=p.surf.hwnd;
                         p.grab=(p.surf.w/2,(32.*p.surf.scale).round() as i32);
                         p.base=gfx::R::new(0.5,32.,0.,0.);
                         p.drag=Some((Default::default(),popup::Act::WinMove));
-                        let pt=POINT{x:r.left+(r.right-r.left)/2,y};
+                        let pt=POINT{x,y};
                         a.win_drag_to(&popup::Act::WinMove,pt);
                         let Some(p) = &mut a.pop else {return};
                         p.drag=None;

@@ -601,11 +601,15 @@ impl App {
     pub(crate) fn prefs_title_visible(&self, d: crate::prefs_geom::Screen, x: f32, y: f32, w: f32) -> bool {
         let (left, top) = d.pixels((x, y));
         let (right, bottom) = d.pixels((x + w, y + TOP));
-        let visible = |r: RECT| {
+        let visible = |id: &str, r: RECT, scale: f32| {
+            // 设置是普通窗口，顶栏覆盖的区域不能用于再次拖动。
+            let c = Opts { no_bar: !self.cfg.on_screen(id).0, ..self.cfg.o };
+            let usable_top = r.top + (c.bar_top() * scale).round() as i32;
+            let usable_bottom = r.bottom - (c.bar_bot() * scale).round() as i32;
             right.min(r.right) - left.max(r.left) >= (64. * d.scale).round() as i32
-                && bottom.min(r.bottom) - top.max(r.top) >= (12. * d.scale).round() as i32
+                && bottom.min(usable_bottom) - top.max(usable_top) >= (12. * d.scale).round() as i32
         };
-        visible(self.screen) || self.rest.iter().any(|v| visible(v.screen))
+        visible(&self.id, self.screen, self.scale) || self.rest.iter().any(|v| visible(&v.id, v.screen, v.scale))
     }
     pub fn prefs_room(&self) -> ((f32, f32), (f32, f32)) {
         let (id,d) = self.prefs_display();
