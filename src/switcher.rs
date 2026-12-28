@@ -628,6 +628,11 @@ impl App {
             end(id);
             return;
         }
+        // 前台窗口可能在另一块屏上，不在卡片里，仍按它的应用筛选
+        if s.same && model.filter.is_none() {
+            model.filter = self.wins.iter().find(|w| w.hwnd == s.origin).map(|w| w.key.clone());
+            model.find();
+        }
         if let Some(i) = model.visible.iter().position(|&i| (model.cards[i].hwnd, model.cards[i].pid) == s.target) {
             model.index = i;
         }
