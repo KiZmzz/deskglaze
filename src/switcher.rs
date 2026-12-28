@@ -429,11 +429,10 @@ impl App {
         let mon = self.switch_mon();
         let mut wins: Vec<_> = self.wins.iter().filter(|w| self.switch_wants(w, mon)).collect();
         wins.sort_unstable_by_key(|w| w.z_order);
-        // Dock 找不到显示名称时会借用首个窗口标题，避免把文档名当成同组所有窗口的应用名。
-        let titles: std::collections::HashSet<_> = wins.iter().map(|w| (w.key.as_str(), w.title.as_str())).collect();
+        // Dock 找不到显示名称时会借用首个窗口标题，不能当成同组所有窗口的应用名。
         let names: std::collections::HashMap<_, _> = crate::dock::flat(&self.dock.items)
             .chain(&self.dock.others)
-            .filter(|i| i.pinned || i.wins.len() < 2 || !titles.contains(&(i.key.as_str(), i.name.as_str())))
+            .filter(|i| i.pinned || !i.borrowed)
             .map(|i| (i.key.as_str(), i.name.as_str()))
             .collect();
         wins.into_iter().map(|w| card(w, names.get(w.key.as_str()).copied())).collect()
