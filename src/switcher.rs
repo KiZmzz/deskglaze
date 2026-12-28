@@ -550,6 +550,16 @@ impl App {
         }
         if self.switching.as_ref().is_some_and(|s| s.id == id) {
             match key {
+                // 关掉「松开 Alt 时切换」后，短按也只打开面板等待确认
+                RELEASE if !self.cfg.switch_hold => {
+                    self.switch_show();
+                    self.on_pop(|a| {
+                        let Some(s) = a.session() else { return false };
+                        s.model.pinned = true;
+                        a.switch_redraw();
+                        true
+                    });
+                }
                 RELEASE | 13 | 27 => {
                     let s = self.switching.take().unwrap();
                     self.untimer(T_SHOW);
