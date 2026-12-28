@@ -348,6 +348,7 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32,
         if matches!(tasks::title_of(h).as_str(), "新通知" | "New notification") { emit(Ev::Toast(h.0 as isize)); } else { emit(Ev::Start); }
         return;
     }
+    if ev == EVENT_SYSTEM_FOREGROUND { switcher::watch_native(h); }
     emit(Ev::Dirty);
 }
 
@@ -450,6 +451,7 @@ unsafe fn run() -> windows::core::Result<()> {
     APP.with(|c| *c.borrow_mut() = Some(a));
     let _ = RegisterShellHookWindow(ctl);
     SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     emit(Ev::Dirty);
     #[cfg(feature = "shot")]
     { shot::run(); shutdown_clean(false); return Ok(()); }

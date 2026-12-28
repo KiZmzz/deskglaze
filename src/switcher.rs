@@ -57,6 +57,25 @@ pub fn showing() -> bool {
 pub fn owns(hwnd: isize) -> bool {
     hwnd != 0 && PANEL.load(SeqCst) == hwnd
 }
+// 最近一次钩子见到 Alt+Tab 的时刻和当时的状态，只用来写日志。
+static SEEN: AtomicUsize = AtomicUsize::new(0);
+static SEEN_STATE: AtomicUsize = AtomicUsize::new(0);
+fn tick() -> usize {
+    unsafe { windows::Win32::System::SystemInformation::GetTickCount64() as usize }
+}
+/// 接管开着却弹出了系统切换器，说明这次按键没被拦住：记下原因并重装钩子
+pub fn watch_native(h: HWND) {
+    if !enabled() || !matches!(tasks::class_of(h).as_str(), "MultitaskingViewFrame" | "XamlExplorerHostIslandWindow" | "TaskSwitcherWnd") {
+        return;
+    }
+    let (seen, state) = (SEEN.load(SeqCst), SEEN_STATE.load(SeqCst));
+    let ago = if seen == 0 { "从未收到".into() } else { format!("{} ms 前", tick().saturating_sub(seen)) };
+    crate::config::log(&format!(
+        "系统切换器弹出，重装键盘钩子。上次收到 Tab：{ago}，标志={:#x} Ctrl={} Win={} 会话={} 清单={} 全屏={}",
+        state & 0xff, state >> 8 & 1, state >> 9 & 1, state >> 10 & 1, READY.load(SeqCst), FULL.load(SeqCst)
+    ));
+    crate::winkey::renew();
+}
 fn end(id: usize) {
     let _ = ACTIVE.compare_exchange(id, 0, SeqCst, SeqCst);
 }
@@ -70,10 +89,18 @@ thread_local! { static EAT: std::cell::Cell<[u64;4]> = const { std::cell::Cell::
 pub unsafe fn keyboard(ui: isize, k: &KBDLLHOOKSTRUCT, vk: VIRTUAL_KEY, down: bool) -> bool {
     // 远程桌面也会标记 LLKHF_INJECTED。自身补发的按键已由 winkey 的 MARK 过滤，
     // 这里仅排除低完整性来源，按下和松开采用同一规则。
+    let on = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
+    if down && vk == VK_TAB {
+        let state = k.flags.0 as usize & 0xff
+            | (on(VK_CONTROL) as usize) << 8
+            | ((on(VK_LWIN) || on(VK_RWIN)) as usize) << 9
+            | ((ACTIVE.load(SeqCst) != 0) as usize) << 10;
+        SEEN_STATE.store(state, SeqCst);
+        SEEN.store(tick(), SeqCst);
+    }
     if !enabled() || k.flags.contains(LLKHF_LOWER_IL_INJECTED) || vk.0 > 255 {
         return false;
     }
-    let on = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
     let post = |id, key: u16| PostMessageW(Some(HWND(ui as _)), MESSAGE, WPARAM(id), LPARAM(key as isize)).is_ok();
     let mut id = ACTIVE.load(SeqCst);
     let slot = vk.0 as usize / 64;
@@ -243,6 +270,17 @@ fn valid_window(hwnd: isize, pid: u32) -> bool {
 fn foreground() -> isize {
     unsafe { GetForegroundWindow() }.0 as isize
 }
+// 首个 Tab 已被钩子吞掉，系统不认为本进程刚收到过输入，会拒绝 SetForegroundWindow。
+// 补发一个不移动、不点击的鼠标事件来取得前台许可。
+fn claim_foreground() {
+    if cfg!(feature = "shot") {
+        return;
+    }
+    let input = INPUT { r#type: INPUT_MOUSE, ..Default::default() };
+    unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+    // 输入是异步生效的
+    std::thread::sleep(std::time::Duration::from_millis(5));
+}
 fn card(w: &tasks::Win, name: Option<&str>) -> Card {
     let exe = w.exe.rsplit('\\').next().unwrap_or("");
     let stem = exe.strip_suffix(".exe").or_else(|| exe.strip_suffix(".EXE")).unwrap_or(exe);
@@ -370,6 +408,7 @@ impl App {
                     self.untimer(T_SHOW);
                     end(id);
                     if key != 27 && foreground() == s.origin && valid_window(s.target.0, s.target.1) {
+                        claim_foreground();
                         tasks::activate(s.target.0);
                     }
                 }
@@ -449,6 +488,8 @@ impl App {
     fn present_switcher(&mut self, s: Box<Session>) {
         let id = s.id;
         let to = self.mouse_view();
+        crate::winkey::renew();
+        claim_foreground();
         self.at_view(to, |a| {
             a.open(Kind::Switcher(s), At::Center);
             if let Some(p @ Popup { kind: Kind::Switcher(_), .. }) = &mut a.pop {
@@ -456,7 +497,14 @@ impl App {
                 PANEL.store(h, SeqCst);
                 p.skip_move = Some(crate::dock::cursor_pt());
                 if !cfg!(feature = "shot") && foreground() != h {
-                    tasks::front(h);
+                    // 偶尔第一次仍被拒绝，最多再等 40ms
+                    for _ in 0..8 {
+                        claim_foreground();
+                        tasks::front(h);
+                        if foreground() == h {
+                            break;
+                        }
+                    }
                     if foreground() != h {
                         a.close_pop_ex(false);
                     }
@@ -480,6 +528,7 @@ impl App {
             return self.close_pop();
         }
         let h = c.hwnd;
+        claim_foreground();
         tasks::activate(h);
         self.close_pop_ex(false);
     }

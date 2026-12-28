@@ -29,7 +29,7 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::WinRT::Direct3D11::*;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_F4, VK_LBUTTON, VK_MENU};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_F4, VK_LBUTTON, VK_LMENU, VK_MENU, VK_RMENU};
 use windows::Win32::UI::Input::{GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -741,6 +741,18 @@ const EYE_TICK: u32 = WM_APP + 5;
 const WM_SHIELD_SHOW: u32 = WM_APP + 6;
 const WM_SHIELD_HIDE: u32 = WM_APP + 7;
 const EYE_HOVER: u32 = WM_APP + 8;
+const EYE_KEY: u32 = WM_APP + 9;
+/// 键盘钩子转来的按下；只转 Alt 和 F4，不拖慢钩子
+pub fn key_down(vk: VIRTUAL_KEY) {
+    let key = match vk { VK_LMENU | VK_RMENU | VK_MENU => VK_MENU, VK_F4 => VK_F4, _ => return };
+    let t = EYE_TID.load(Ordering::Relaxed);
+    if t != 0 && ARMED.load(Ordering::Relaxed) { unsafe { let _ = PostThreadMessageW(t, EYE_KEY, WPARAM(key.0 as usize), LPARAM(0)); } }
+}
+/// 键盘钩子装上或卸下后，重新决定要不要自己听键盘
+pub fn retune() {
+    let t = EYE_TID.load(Ordering::Relaxed);
+    if t != 0 { unsafe { let _ = PostThreadMessageW(t, EYE_LOOK, WPARAM(0), LPARAM(0)); } }
+}
 /// 上次把鼠标位置告诉眼线程的时间
 static MOVED: AtomicU32 = AtomicU32::new(0);
 /// 兜底监听标题栏右上角左键按下：部分自绘标题栏框架（如 GPUI）会吞掉 WM_NCLBUTTONDOWN 而不调 SetCapture，
@@ -865,6 +877,8 @@ pub fn eye(ui: HWND) {
                 tune(GetForegroundWindow());
             } else if m.hwnd.0.is_null() && m.message == EYE_TICK {
                 tick();
+            } else if m.hwnd.0.is_null() && m.message == EYE_KEY {
+                typed(m.wParam.0 as u16);
             } else if m.hwnd.0.is_null() && m.message == EYE_SWEEP {
                 sweep();
             } else if m.hwnd.0.is_null() && m.message == EYE_HOVER {
@@ -1158,7 +1172,9 @@ fn listen(on: bool) {
     if unsafe { RegisterRawInputDevices(&[d], size_of::<RAWINPUTDEVICE>() as u32) }.is_ok() { EARS.store(on, Ordering::Relaxed); }
 }
 /// 前台换了窗口，或者能不能做动画变了：只在做得了动画、前台又是这类窗口时听
-fn tune(h: HWND) { keys(ARMED.load(Ordering::Relaxed)); listen(ARMED.load(Ordering::Relaxed) && !h.0.is_null() && framed(h)); }
+/// 进程注册了键盘原始输入后，自己的窗口在前台时系统不再调用本进程的键盘钩子，
+/// 切换器会漏掉第二次 Tab 和松开 Alt。所以装了钩子就由钩子转发，不能两样同时开。
+fn tune(h: HWND) { keys(ARMED.load(Ordering::Relaxed) && !crate::winkey::installed()); listen(ARMED.load(Ordering::Relaxed) && !h.0.is_null() && framed(h)); }
 /// 刚用 Alt+F4 关的窗口
 static KEYED: AtomicIsize = AtomicIsize::new(0);
 /// 开始 / 停止听键盘，只为认出 Alt+F4；只在眼线程上调用。同样是原始输入，不会拖慢打字，别的键看都不看

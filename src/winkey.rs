@@ -22,6 +22,7 @@ const MARK: usize = 0x4447_574B;
 /// 双击修饰键的单次按下上限和两次松开最大间隔（毫秒）
 const TAP_MS: u64 = 350;
 const DOUBLE_MS: u64 = 400;
+const WM_RENEW: u32 = WM_APP + 1;
 
 /// 钩子线程的编号，0 表示没开
 static THREAD: AtomicU32 = AtomicU32::new(0);
@@ -128,6 +129,7 @@ unsafe extern "system" fn hook(n: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             // 钩子先于系统更新按键状态，所以这里读到的是按下之前的
             let on = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
             let down = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+            if down { crate::fx::key_down(vk); }
             let held = down && on(vk);
             let ui = DOUBLE_UI.load(SeqCst);
             let mask = (0..4).fold(0u8, |m, i| if DOUBLE_IDS[i].load(SeqCst) != 0 { m | (1 << i) } else { m });
@@ -210,6 +212,7 @@ fn sync_hook(quiet: bool) {
     if !want {
         THREAD.store(0, SeqCst);
         unsafe { let _ = PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0)); }
+        crate::fx::retune();
         return;
     }
     let (tx, rx) = std::sync::mpsc::channel();
@@ -223,10 +226,25 @@ fn sync_hook(quiet: bool) {
         // 先建好消息队列，再告诉外面可以发 WM_QUIT 了
         let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);
         let _ = tx.send(GetCurrentThreadId());
-        while GetMessageW(&mut m, None, 0, 0).0 > 0 {}
+        let mut h = h;
+        while GetMessageW(&mut m, None, 0, 0).0 > 0 {
+            // 系统会静默摘掉超时的钩子，后装的程序也可能排到前面。先装新的再卸旧的，中间不留空档。
+            if m.message == WM_RENEW {
+                if let Ok(new) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) {
+                    let _ = UnhookWindowsHookEx(h);
+                    h = new;
+                }
+            }
+        }
         let _ = UnhookWindowsHookEx(h);
     });
     THREAD.store(rx.recv().unwrap_or(0), SeqCst);
+    crate::fx::retune();
+}
+/// 重装键盘钩子，让它重新排到最前面
+pub fn renew() {
+    let id = THREAD.load(SeqCst);
+    if id != 0 { unsafe { let _ = PostThreadMessageW(id, WM_RENEW, WPARAM(0), LPARAM(0)); } }
 }
 pub fn installed() -> bool { THREAD.load(SeqCst) != 0 }
 /// 开关单按 Win 监听（管理员助手复用）。
