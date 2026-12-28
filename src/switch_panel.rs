@@ -198,8 +198,9 @@ fn fit(sw: f32, sh: f32, card: f32, max: usize, groups: bool, room: usize) -> Gr
     let wide = (sw - 80.).min(1680.).max(220.);
     let tall = (sh - 80.).max(250.);
     let cols = (((wide - 42.) / card) as usize).clamp(1, max.max(1)).min(room.max(3));
-    let cw = card.min((wide - 42.) / cols as f32);
-    let width = 42. + cw * cols as f32;
+    // 再窄也要放得下右上角的设置和更多按钮
+    let width = (42. + card * cols as f32).clamp(324_f32.min(wide), wide);
+    let cw = (width - 42.) / cols as f32;
     let dock = if groups && tall >= 300. { 60. } else { 0. };
     let ch = (128. * cw / 256.).clamp(96., 190.) + 52.;
     let available = tall - dock - 104.;
@@ -513,11 +514,12 @@ mod tests {
         let ten = fit(1920., 1000., 256., 5, true, 10);
         assert_eq!((two.cols, two.rows, ten.cols, ten.rows), (3, 1, 5, 2));
         assert!(two.width < ten.width && two.height < ten.height);
-        for (w, h) in [(800., 560.), (1280., 680.), (1920., 1000.), (3840., 2100.)] {
+        for (w, h) in [(400., 700.), (800., 560.), (1280., 680.), (1920., 1000.), (3840., 2100.)] {
             for card in [180., 256., 360.] {
                 for room in [0, 1, 5, 9, 60] {
                     let g = fit(w, h, card, 8, true, room);
                     assert!(g.width <= w && g.height <= h && g.cols * g.rows >= 1);
+                    assert!(g.width >= 324_f32.min(w - 80.));
                     let last = g.slot(g.size() - 1);
                     assert!(last.x + last.w <= M + g.width && last.y + last.h <= M + g.height - g.dock - 30.);
                 }
