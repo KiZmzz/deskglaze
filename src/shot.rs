@@ -103,6 +103,77 @@ pub fn run() {
     for s in std::env::args().skip(2) {
         let (k, v) = s.split_once(':').unwrap_or((&s, ""));
         match k {
+            // 需要 DESKGLAZE_SCREENS=1；不移动系统鼠标。复用真实拖动、DPI 换算、松手重绘和最大化路径。
+            "prefs-drag" => with(|a| {
+                a.open_prefs();
+                let mut targets: Vec<_> = a.rest.iter().map(|v|(v.mon,v.screen,v.scale)).collect();
+                if targets.is_empty() { say("跨屏自检跳过，需要两块屏幕".into()); return; }
+                targets.push((a.mon,a.screen,a.scale));
+                a.in_prefs(|a| {
+                    for (mon,r,scale) in targets {
+                        let Some(p) = &mut a.pop else {say("无法打开设置".into());return;};
+                        let h=p.surf.hwnd;
+                        p.grab=(p.surf.w/2,(32.*p.surf.scale).round() as i32);
+                        p.base=gfx::R::new(0.5,32.,0.,0.);
+                        p.drag=Some((Default::default(),popup::Act::WinMove));
+                        let pt=POINT{x:r.left+(r.right-r.left)/2,y:r.top+(r.bottom-r.top)/4};
+                        a.win_drag_to(&popup::Act::WinMove,pt);
+                        let Some(p) = &mut a.pop else {return};
+                        p.drag=None;
+                        let pos=(p.surf.x,p.surf.y);
+                        a.draw_pop();
+                        let Some(p)=&a.pop else {return;};
+                        let stable=a.prefs_mon==mon && p.surf.scale==scale && p.surf.hwnd==h && (p.surf.x,p.surf.y)==pos;
+                        a.setting(popup::Act::Win(2));
+                        let zoom=a.pop.as_ref().is_some_and(|p|p.zoom && p.surf.x>=r.left-32 && p.surf.x<r.right && p.surf.y>=r.top-32 && p.surf.y<r.bottom);
+                        a.setting(popup::Act::Win(2));
+                        let restored=a.pop.as_ref().is_some_and(|p|!p.zoom && (p.surf.x,p.surf.y)==pos);
+                        say(format!("跨屏 {r:?} 缩放={scale} 松手稳定={stable} 最大化={zoom} 还原={restored}"));
+                    }
+                });
+            }),
+            // 不接管键盘、不激活目标。只量 UI 线程的处理和提交，不把离屏耗时当成显示帧率。
+            "switch-dust" => {
+                with(|a| a.switch_search());
+                pump(400);
+                let mut n=0;
+                with(|a| a.on_pop(|a| { n=a.switch_dust_preview(); }));
+                say(format!("粒子自检，模拟离场 {n} 张卡片，未发送关闭请求"));
+                if n>0 { save("switch-dust"); }
+                pump(350);
+                with(|a| a.on_pop(|a| {
+                    if let Some(popup::Popup { kind: popup::Kind::Switcher(s), .. }) = &a.pop {
+                        say(format!("离场后动画是否仍在运行 {}",s.animating()));
+                        a.close_pop();
+                    }
+                }));
+            }
+            "switcher" => {
+                let t = Instant::now();
+                with(|a| a.switch_search());
+                let open = t.elapsed().as_micros();
+                pump(400);
+                let mut count = 0;
+                let mut samples = Vec::new();
+                with(|a| a.on_pop(|a| {
+                    let Some(popup::Popup { kind: popup::Kind::Switcher(s), .. }) = &a.pop else { return };
+                    count = s.model.visible.len();
+                    if count < 2 { return; }
+                    for _ in 0..120 {
+                        let t = Instant::now();
+                        a.switch_key(VK_RIGHT.0);
+                        samples.push(t.elapsed().as_micros());
+                    }
+                }));
+                if samples.is_empty() {
+                    say(format!("窗口切换自检跳过，需要至少两个窗口，当前 {count}"));
+                } else {
+                    samples.sort_unstable();
+                    say(format!("窗口切换 {count} 窗口，打开 {open}µs，方向键处理与提交 n=120 median={}µs p95={}µs max={}µs", (samples[59]+samples[60])/2, samples[113], samples[119]));
+                    save("switcher");
+                }
+                with(|a| a.on_pop(|a| if a.switch_open() { a.close_pop(); }));
+            }
             // 开始菜单固定的应用，和用快捷键打开指定样式
             "startpins" => {
                 let was = { let mut n = 0; with(|a| n = a.cfg.apps_view); n };

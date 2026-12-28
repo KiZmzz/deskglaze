@@ -16,6 +16,13 @@ impl Drop for Glance {
 impl Glance {
     /// under：放在哪个窗口下面
     pub fn new(win: isize, under: HWND) -> Result<Glance> {
+        Self::create(win, under, None)
+    }
+    /// 切换器的预览置于卡片旁边，不改变真实窗口的位置或焦点。
+    pub fn beside(win: isize, card: RECT, screen: RECT, scale: f32) -> Result<Glance> {
+        Self::create(win, HWND_TOPMOST, Some((card, screen, scale)))
+    }
+    fn create(win: isize, under: HWND, beside: Option<(RECT, RECT, f32)>) -> Result<Glance> {
         let h = hw(win);
         unsafe {
             let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOPMOST;
@@ -24,9 +31,25 @@ impl Glance {
             SetLayeredWindowAttributes(host, COLORREF(0), 255, LWA_ALPHA)?;
             g.thumb = DwmRegisterThumbnail(host, h)?;
             let z = DwmQueryThumbnailSourceSize(g.thumb)?;
-            // 最小化的窗口按还原后的位置
-            let b = if IsIconic(h).as_bool() { crate::fx::rest_box(h, None, (z.cx, z.cy)) } else { crate::fx::frame(h) }.ok_or_else(windows::core::Error::empty)?;
-            let (l, t, w, d) = (b.l as i32, b.t as i32, (b.r - b.l) as i32, (b.b - b.t) as i32);
+            let (l,t,w,d) = if let Some((card,screen,scale)) = beside {
+                let gap = (12.0 * scale).round() as i32;
+                let left = card.left-screen.left-2*gap;
+                let right = screen.right-card.right-2*gap;
+                let width = left.max(right).min((520.0*scale) as i32);
+                let height = (screen.bottom-screen.top-2*gap).min((360.0*scale) as i32);
+                if width < 100 || height < 100 || !crate::popup::valid_thumb_size(z.cx,z.cy,IsIconic(h).as_bool()) {
+                    return Err(windows::core::Error::empty());
+                }
+                let k = (width as f32/z.cx as f32).min(height as f32/z.cy as f32).min(1.0);
+                let (w,d) = ((k*z.cx as f32).round() as i32,(k*z.cy as f32).round() as i32);
+                let l = if right>=left {card.right+gap} else {card.left-gap-w};
+                let t = ((card.top+card.bottom-d)/2).clamp(screen.top+gap,screen.bottom-gap-d);
+                (l,t,w,d)
+            } else {
+                // 最小化的窗口按还原后的位置
+                let b = if IsIconic(h).as_bool() { crate::fx::rest_box(h, None, (z.cx, z.cy)) } else { crate::fx::frame(h) }.ok_or_else(windows::core::Error::empty)?;
+                (b.l as i32,b.t as i32,(b.r-b.l) as i32,(b.b-b.t) as i32)
+            };
             DwmUpdateThumbnailProperties(g.thumb, &DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY, rcDestination: RECT { left: 0, top: 0, right: w, bottom: d }, opacity: 255, fVisible: true.into(), ..Default::default() })?;
             SetWindowPos(host, Some(under), l, t, w, d, SWP_NOACTIVATE | SWP_SHOWWINDOW)?;
             Ok(g)

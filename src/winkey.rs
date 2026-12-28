@@ -165,6 +165,7 @@ unsafe extern "system" fn hook(n: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     if id != 0 { let _ = PostMessageW(Some(HWND(ui as _)), WM_HOTKEY, WPARAM(id), LPARAM(0)); }
                 }
             }
+            if ui != 0 && crate::switcher::keyboard(ui, k, vk, down) { return LRESULT(1); }
             if WIN_SOLO.load(SeqCst) {
                 let win = vk == VK_LWIN || vk == VK_RWIN;
                 let press = win && down;
@@ -203,7 +204,7 @@ fn release(win: VIRTUAL_KEY) -> bool {
 }
 
 fn sync_hook(quiet: bool) {
-    let want = WIN_SOLO.load(SeqCst) || DOUBLE_IDS.iter().any(|id| id.load(SeqCst) != 0);
+    let want = crate::switcher::enabled() || WIN_SOLO.load(SeqCst) || DOUBLE_IDS.iter().any(|id| id.load(SeqCst) != 0);
     let id = THREAD.load(SeqCst);
     if want == (id != 0) { return; }
     if !want {
@@ -227,6 +228,7 @@ fn sync_hook(quiet: bool) {
     });
     THREAD.store(rx.recv().unwrap_or(0), SeqCst);
 }
+pub fn installed() -> bool { THREAD.load(SeqCst) != 0 }
 /// 开关单按 Win 监听（管理员助手复用）。
 pub fn set(on: bool, quiet: bool) {
     WIN_SOLO.store(on, SeqCst);

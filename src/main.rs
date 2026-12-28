@@ -52,6 +52,7 @@ mod plog;
 mod plugin;
 mod seek;
 mod popup;
+mod prefs_geom;
 mod qrc;
 mod settings;
 #[cfg(feature = "shot")]
@@ -69,6 +70,7 @@ mod wall;
 mod weather;
 mod wifi;
 mod winkey;
+mod switcher;
 mod quiet;
 mod tasks;
 mod tray;
@@ -179,6 +181,7 @@ pub enum Ev {
     Start,
     Timer(usize),
     Hotkey(usize),
+    Switch(usize, u16),
     Shell(u32, isize),
     Note(usize),
     Open(usize),
@@ -237,7 +240,14 @@ unsafe extern "system" fn surf_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_MBUTTONUP => emit(Ev::Up(id, 2, x, y)),
         WM_LBUTTONDBLCLK => emit(Ev::Dbl(id, x, y)),
         WM_MOUSEWHEEL => emit(Ev::Wheel(id, (wp.0 >> 16) as i16 as i32)),
+        // 长按 Ctrl+W 不能连续关闭相邻的窗口。
+        WM_KEYDOWN if matches!(VIRTUAL_KEY(wp.0 as u16), VK_W | VK_M) && lp.0 & (1 << 30) != 0 && switcher::owns(id) => {}
         WM_KEYDOWN => { emit(Ev::Key(id, wp.0 as u16)); }
+        WM_SYSCHAR if switcher::owns(id) => emit(Ev::Char(id, wp.0 as u16)),
+        WM_IME_STARTCOMPOSITION if switcher::owns(id) => {
+            emit(Ev::Key(id, VK_PROCESSKEY.0));
+            return DefWindowProcW(h, m, wp, lp);
+        }
         WM_CHAR => emit(Ev::Char(id, wp.0 as u16)),
         WM_ACTIVATE if wp.0 & 0xFFFF == 0 => emit(Ev::Blur(id)),
         // 激活时必须自己取得键盘焦点，否则按键不会送到这个窗口
@@ -271,6 +281,7 @@ unsafe extern "system" fn ctl_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
     let (hook, created) = MSGS.with(|m| *m.borrow());
     match m {
         WM_TIMER => emit(Ev::Timer(wp.0)),
+        switcher::MESSAGE => emit(Ev::Switch(wp.0, lp.0 as u16)),
         WM_HOTKEY => emit(Ev::Hotkey(wp.0)),
         WM_NOTE if wp.0 == NOTE_BORN => emit(Ev::Born(lp.0)),
         WM_NOTE if wp.0 == NOTE_PRESS => emit(Ev::Press(lp.0)),
