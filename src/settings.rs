@@ -14,7 +14,7 @@ const SIDE: f32 = 196.0;
 /// 内容区左边缘
 const CX: f32 = M + SIDE;
 /// 标题行高度
-const TOP: f32 = 52.0;
+pub(crate) const TOP: f32 = 52.0;
 /// 没调过大小时的窗口大小、最小的大小；内容一行最宽多少，再宽就居中留白
 const SIZE: (f32, f32) = (960.0, 720.0);
 const LEAST: (f32, f32) = (716.0, 420.0);
@@ -599,17 +599,23 @@ impl App {
     }
     // 跨屏时标题栏可以分布在接缝两侧。只在所有屏幕上都抓不到标题栏时才需要移回工作区。
     pub(crate) fn prefs_title_visible(&self, d: crate::prefs_geom::Screen, x: f32, y: f32, w: f32) -> bool {
-        let (left, top) = d.pixels((x, y));
+        // 左侧三个窗口控制按钮不能作为拖动抓手。
+        let (left, top) = d.pixels((x + 90., y));
         let (right, bottom) = d.pixels((x + w, y + TOP));
-        let visible = |id: &str, r: RECT, scale: f32| {
-            // 设置是普通窗口，顶栏覆盖的区域不能用于再次拖动。
-            let c = Opts { no_bar: !self.cfg.on_screen(id).0, ..self.cfg.o };
+        let visible = |id: &str, r: RECT, scale: f32, dock: &crate::dock::Dock| {
+            let (bar,show_dock) = self.cfg.on_screen(id);
+            let c = Opts { no_bar: !bar, no_dock: !show_dock, ..self.cfg.o };
             let usable_top = r.top + (c.bar_top() * scale).round() as i32;
             let usable_bottom = r.bottom - (c.bar_bot() * scale).round() as i32;
-            right.min(r.right) - left.max(r.left) >= (64. * d.scale).round() as i32
-                && bottom.min(usable_bottom) - top.max(usable_top) >= (12. * d.scale).round() as i32
+            let strip = RECT {
+                left: left.max(r.left), right: right.min(r.right),
+                top: top.max(usable_top), bottom: bottom.min(usable_bottom),
+            };
+            let blocked = (c.dock_on() && !c.autohide).then(|| dock.area(&c, r, scale));
+            crate::prefs_geom::reachable(strip, blocked, d.scale)
         };
-        visible(&self.id, self.screen, self.scale) || self.rest.iter().any(|v| visible(&v.id, v.screen, v.scale))
+        visible(&self.id, self.screen, self.scale, &self.dock)
+            || self.rest.iter().any(|v| visible(&v.id, v.screen, v.scale, &v.dock))
     }
     pub fn prefs_room(&self) -> ((f32, f32), (f32, f32)) {
         let (id,d) = self.prefs_display();

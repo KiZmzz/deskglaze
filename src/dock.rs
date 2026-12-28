@@ -327,6 +327,14 @@ impl Dock {
     fn plate_h(c: &Opts) -> f32 { c.icon + PAD + FOOT + c.dock_h }
     /// 需要向系统申请保留的高度
     pub fn reserve(&self, c: &Opts) -> f32 { Self::plate_h(c) + c.margin + c.margin.min(6.0) }
+    pub(crate) fn area(&self, c: &Opts, q: RECT, s: f32) -> RECT {
+        let t = (self.reserve(c) * s) as i32;
+        let (a, n) = ((self.plate.x * s) as i32, (self.plate.w * s) as i32);
+        match c.dock_pos {
+            0 => { let b = q.bottom - (c.bar_bot() * s).round() as i32; RECT { left: self.surf.x + a, right: self.surf.x + a + n, top: b - t, bottom: b } }
+            p => { let (l, r) = if p == 1 { (q.left, q.left + t) } else { (q.right - t, q.right) }; RECT { left: l, right: r, top: self.surf.y + a, bottom: self.surf.y + a + n } }
+        }
+    }
     fn size(k: K, c: &Opts) -> f32 { if k == K::Sep { SEP } else { c.icon + c.gap + if c.finish == TILES { 10.0 } else { 0.0 } } }
     fn base(&self, c: &Opts) -> f32 { self.items.iter().map(|i| Self::size(i.k, c)).sum::<f32>() }
     /// 静止时底板宽度：内容宽度与「最小宽度」设置取大者
@@ -661,13 +669,7 @@ impl App {
 
     /// Dock 完全露出时占的屏幕区域（物理像素）
     pub fn dock_area(&self) -> RECT {
-        let (s, q, d) = (self.scale, self.screen, &self.dock);
-        let t = (d.reserve(&self.cfg) * s) as i32;
-        let (a, n) = ((d.plate.x * s) as i32, (d.plate.w * s) as i32);
-        match self.cfg.dock_pos {
-            0 => { let b = q.bottom - (self.cfg.bar_bot() * s).round() as i32; RECT { left: d.surf.x + a, right: d.surf.x + a + n, top: b - t, bottom: b } }
-            p => { let (l, r) = if p == 1 { (q.left, q.left + t) } else { (q.right - t, q.right) }; RECT { left: l, right: r, top: d.surf.y + a, bottom: d.surf.y + a + n } }
-        }
+        self.dock.area(&self.cfg, self.screen, self.scale)
     }
     /// 屏幕边缘感应条，只在 Dock 收起或正在收起时留着：露出来以后还留着，会和 Dock 抢鼠标，来回弹出、收起。
     /// 和底板一样长：更长的话，停在底板两端外面会叫出 Dock，却又不算在 Dock 上

@@ -1071,9 +1071,15 @@ impl App {
         };
         let (x, y) = if let Some((l, t, r, b)) = apps_box {
             (x.clamp(l - M, (r - w - M).max(l - M)), y.clamp(t - M, (b - h - M).max(t - M)))
-        } else if prefs && (p.moving_prefs() || (matches!(p.at, At::Free(..))
-            && self.prefs_title_visible(display, x + M, y + M, w))) {
-            (x,y)
+        } else if prefs && matches!(p.at, At::Free(..)) {
+            if p.moving_prefs() || self.prefs_title_visible(display, x + M, y + M, w) {
+                (x,y)
+            } else {
+                // 标题栏完全被遮挡时，往工作区内移，留出窗口按钮和拖动空间。
+                let ((l,t),(width,height)) = self.prefs_room();
+                ((x+M).clamp(l+90.-w, l+(width-180.).max(0.))-M,
+                 (y+M).clamp(t, t+(height-crate::settings::TOP).max(0.))-M)
+            }
         } else if matches!(p.at, At::Free(..)) {
             (x.clamp(90.0 - fw, sw - 90.0), y.clamp(top - M, sh - 60.0))
         } else {
