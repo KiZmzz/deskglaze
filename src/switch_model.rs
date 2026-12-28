@@ -21,6 +21,9 @@ pub struct Model {
     pub filter: Option<String>,
     pub query: String,
     pub pinned: bool,
+    // 字面匹配未命中时才转拼音，连续输入复用读音。
+    readings: std::collections::HashMap<usize, String>,
+    use_app_name: Vec<bool>,
 }
 
 /// 不创建卡片的快切路径。按最近使用顺序排列，冷启动缺少历史的窗口按 Z 序补齐。
@@ -65,11 +68,20 @@ impl Model {
     pub fn selected(&self) -> Option<&Card> {
         self.visible.get(self.index).map(|&i| &self.cards[i])
     }
+    pub fn caption(&self, index: usize) -> &str {
+        let card = &self.cards[index];
+        if self.use_app_name[index] {
+            &card.app
+        } else {
+            card.title.trim()
+        }
+    }
     pub fn replace(&mut self, cards: Vec<Card>) {
         let id = |c: &Card| (c.hwnd, c.pid);
         let old = self.visible.iter().map(|&i| id(&self.cards[i])).collect::<Vec<_>>();
         let index = self.index;
         self.cards = cards;
+        self.readings.clear();
         self.groups.clear();
         self.counts.clear();
         let mut seen = std::collections::HashMap::new();
@@ -84,6 +96,17 @@ impl Model {
         if self.filter.as_ref().is_some_and(|k| !seen.contains_key(k)) {
             self.filter = None;
         }
+        // 窗口标题与其他应用重名时显示所属应用名。
+        let names: std::collections::HashSet<_> =
+            self.groups.iter().map(|&i| self.cards[i].app.to_lowercase()).collect();
+        self.use_app_name = self
+            .cards
+            .iter()
+            .map(|c| {
+                let title = c.title.trim();
+                title.is_empty() || names.contains(&title.to_lowercase())
+            })
+            .collect();
         self.find();
         // 当前窗口消失时先选后面的邻居，再往前找。
         self.index = old[index..]
@@ -94,12 +117,26 @@ impl Model {
     }
     pub fn find(&mut self) {
         let q = self.query.trim().to_lowercase();
+        let words: Vec<_> = q.split_whitespace().collect();
+        let readings = &mut self.readings;
         self.visible.clear();
         self.visible.extend(
             self.cards
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| self.filter.as_ref().is_none_or(|k| *k == c.key) && c.search.contains(&q))
+                .filter(|(i, c)| {
+                    self.filter.as_ref().is_none_or(|k| *k == c.key)
+                        && words.iter().all(|word| {
+                            if c.search.contains(word) {
+                                return true;
+                            }
+                            if !word.bytes().all(|b| b.is_ascii_alphabetic()) {
+                                return false;
+                            }
+                            let read = readings.entry(*i).or_insert_with(|| crate::pinyin::read(&c.search));
+                            crate::pinyin::hit(&c.search, read, word).is_some()
+                        })
+                })
                 .map(|(i, _)| i),
         );
         self.index = 0;
@@ -245,6 +282,26 @@ mod tests {
         assert_eq!(m.counts, [4, 3]);
         m.replace(cards()[..3].to_vec());
         assert_eq!(m.counts, [2, 1]);
+    }
+    #[test]
+    fn caption_and_search_keep_window_identity() {
+        let mut v = cards();
+        v[0].title = "  notes ".into();
+        v[0].app = "Editor".into();
+        v[1].app = "Notes".into();
+        let mut m = Model::start(v, &[], 0, false, false);
+        assert_eq!(m.caption(0), "Editor");
+        assert!(m.readings.is_empty());
+        m.query = "ABC wd 3".into();
+        m.find();
+        assert_eq!(m.selected().unwrap().hwnd, 3);
+        assert!(m.readings.contains_key(&2));
+        m.query = "wendang 3".into();
+        m.find();
+        assert_eq!(m.selected().unwrap().hwnd, 3);
+        m.query = "3 文档".into();
+        m.find();
+        assert_eq!(m.selected().unwrap().hwnd, 3);
     }
     #[test]
     fn short_last_row() {

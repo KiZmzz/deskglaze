@@ -31,6 +31,7 @@ pub const TRAY: usize = 402;
 pub const APPS: usize = 3;
 pub const PLUG: usize = 10;
 pub const ABOUT: usize = 11;
+pub const SWITCHER: usize = 12;
 const HOME: &str = "https://github.com/perfree/deskglaze";
 use crate::people::AUTHOR;
 /// 收款码，从 assets 里的原图裁出来的，只留二维码和一圈白边
@@ -645,7 +646,7 @@ impl App {
             8 => self.tab_keys(r),
             9 => self.tab_sys(r),
             ABOUT => self.tab_about(r),
-            12 => self.tab_switcher(r),
+            SWITCHER => self.tab_switcher(r),
             _ => self.tab_plug(r),
         }
     }
@@ -1708,6 +1709,7 @@ impl App {
         r.slide(t!("switch.cols"), "switch_cols", px);
         r.flip(t!("switch.groups"), "switch_groups");
         r.flip(t!("switch.hover"), "switch_hover");
+        r.flip(t!("switch.dust"), "switch_dust");
         r.head(t!("set.hotkeys"));
         self.hotkey_row(r,t!("switch.shortcut"),":switcher");
         r.note(t!("switch.keys"));

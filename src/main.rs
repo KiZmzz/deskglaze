@@ -243,6 +243,10 @@ unsafe extern "system" fn surf_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
         // 长按 Ctrl+W 不能连续关闭相邻的窗口。
         WM_KEYDOWN if matches!(VIRTUAL_KEY(wp.0 as u16), VK_W | VK_M) && lp.0 & (1 << 30) != 0 && switcher::owns(id) => {}
         WM_KEYDOWN => { emit(Ev::Key(id, wp.0 as u16)); }
+        // 搜索固定后已松开 Alt，下一次 Alt+数字由面板自身处理。
+        WM_SYSCHAR if switcher::owns(id) && (49..=57).contains(&wp.0) && lp.0 & (1 << 29) != 0 => {
+            emit(Ev::Key(id, switcher::ALT_NUMBER | wp.0 as u16));
+        }
         WM_SYSCHAR if switcher::owns(id) => emit(Ev::Char(id, wp.0 as u16)),
         WM_IME_STARTCOMPOSITION if switcher::owns(id) => {
             emit(Ev::Key(id, VK_PROCESSKEY.0));

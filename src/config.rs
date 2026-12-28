@@ -136,7 +136,7 @@ macro_rules! opts {
 
 opts! {
     flag {
-        switcher = false, switch_same = true, switch_here = true, switch_full = true, switch_groups = true, switch_hover = true, switch_live = false,
+        switcher = false, switch_same = true, switch_here = true, switch_full = true, switch_groups = true, switch_hover = true, switch_live = false, switch_dust = true,
         tile = true, magnify = true, autohide = false, hide_taskbar = true, tray_host = true, own_toasts = true, previews = true, glance = true, update = true,
         apps_button = true, show_bin = true, apps_names = true, apps_tools = false, apps_junk = false, show_running = true, desk_here = false, labels = true, bounce = true, genie = true, panel_fx = true, wobble = false, click_min = true, wheel = false,
         bar = true, st_battery = true, st_percent = false, st_net = true, st_volume = true, st_control = true, dnd = false, admin = true,
@@ -778,10 +778,11 @@ mod tests {
     }
     #[test]
     fn switcher_roundtrip() {
-        assert!(!Config::parse("").switcher);
-        let c = Config::parse("switcher=1\nswitch_cols=5\nswitch_width=284\nswitch_full=0\nswitch_here=0\nswitch_hover=1\nhotkey=ctrl+shift+k|:switcher");
+        let defaults = Config::parse("");
+        assert!(!defaults.switcher && defaults.switch_dust);
+        let c = Config::parse("switcher=1\nswitch_cols=5\nswitch_width=284\nswitch_full=0\nswitch_here=0\nswitch_hover=1\nswitch_dust=0\nhotkey=ctrl+shift+k|:switcher");
         let saved = Config::parse(&c.text());
-        assert!(saved.switcher && saved.switch_hover && !saved.switch_full && !saved.switch_here);
+        assert!(saved.switcher && saved.switch_hover && !saved.switch_full && !saved.switch_here && !saved.switch_dust);
         assert_eq!((saved.switch_cols, saved.switch_width), (5., 284.));
         assert_eq!(saved.hotkey_of(":switcher"), "ctrl+shift+k");
     }

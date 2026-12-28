@@ -106,6 +106,27 @@ pub fn run() {
             // 需要 DESKGLAZE_SCREENS=1；不移动系统鼠标。复用真实拖动、DPI 换算、松手重绘和最大化路径。
             "prefs-drag" => with(|a| {
                 a.open_prefs();
+                let original = a.rest.len();
+                if v == "simulate" && original == 0 {
+                    say("模拟显示器布局，仅验证窗口移动、缩放和重绘逻辑".into());
+                    let primary = a.screen;
+                    for (index, (left, top, scale)) in [
+                        (primary.left - 2560, primary.top - 180, 1.5),
+                        (primary.right, primary.top, 1.25),
+                        (primary.left, primary.top - 1440, 2.0),
+                        (primary.left, primary.bottom, 1.0),
+                    ].into_iter().enumerate() {
+                        let display = view::Info {
+                            id: format!("simulation-{index}"), mon: -1 - index as isize,
+                            rect: RECT { left, top, right: left+2560, bottom: top+1440 },
+                            scale, dpi: scale, hz: 60, primary: false,
+                        };
+                        match view::View::new(&a.g, &display) {
+                            Ok(screen) => a.rest.push(screen),
+                            Err(e) => say(format!("模拟显示器创建失败 {e}")),
+                        }
+                    }
+                }
                 let mut targets: Vec<_> = a.rest.iter().map(|v|(v.mon,v.screen,v.scale)).collect();
                 if targets.is_empty() { say("跨屏自检跳过，需要两块屏幕".into()); return; }
                 targets.push((a.mon,a.screen,a.scale));
@@ -123,7 +144,8 @@ pub fn run() {
                         let pos=(p.surf.x,p.surf.y);
                         a.draw_pop();
                         let Some(p)=&a.pop else {return;};
-                        let stable=a.prefs_mon==mon && p.surf.scale==scale && p.surf.hwnd==h && (p.surf.x,p.surf.y)==pos;
+                        let stable=a.prefs_mon==mon && p.surf.scale==scale && p.surf.hwnd==h && (p.surf.x,p.surf.y)==pos
+                            && (pt.x-pos.0-p.surf.w/2).abs()<=1 && pt.y-pos.1==(32.*scale).round() as i32;
                         a.setting(popup::Act::Win(2));
                         let zoom=a.pop.as_ref().is_some_and(|p|p.zoom && p.surf.x>=r.left-32 && p.surf.x<r.right && p.surf.y>=r.top-32 && p.surf.y<r.bottom);
                         a.setting(popup::Act::Win(2));
@@ -131,16 +153,21 @@ pub fn run() {
                         say(format!("跨屏 {r:?} 缩放={scale} 松手稳定={stable} 最大化={zoom} 还原={restored}"));
                     }
                 });
+                a.rest.truncate(original);
             }),
             // 不接管键盘、不激活目标。只量 UI 线程的处理和提交，不把离屏耗时当成显示帧率。
             "switch-dust" => {
                 with(|a| a.switch_search());
                 pump(400);
                 let mut n=0;
-                with(|a| a.on_pop(|a| { n=a.switch_dust_preview(); }));
+                with(|a| a.on_pop(|a| {
+                    if v == "force" { crate::fade::set(1.); }
+                    n=a.switch_dust_preview();
+                }));
                 say(format!("粒子自检，模拟离场 {n} 张卡片，未发送关闭请求"));
                 if n>0 { save("switch-dust"); }
-                pump(350);
+                let (worst, total) = pump(350);
+                say(format!("粒子自检 350ms 内消息循环最慢 {worst:?}，累计处理 {total:?}"));
                 with(|a| a.on_pop(|a| {
                     if let Some(popup::Popup { kind: popup::Kind::Switcher(s), .. }) = &a.pop {
                         say(format!("离场后动画是否仍在运行 {}",s.animating()));
@@ -153,6 +180,9 @@ pub fn run() {
                 with(|a| a.switch_search());
                 let open = t.elapsed().as_micros();
                 pump(400);
+                with(|a| a.on_pop(|a| {
+                    for ch in v.encode_utf16() { a.switch_char(ch); }
+                }));
                 let mut count = 0;
                 let mut samples = Vec::new();
                 with(|a| a.on_pop(|a| {
@@ -170,6 +200,7 @@ pub fn run() {
                 } else {
                     samples.sort_unstable();
                     say(format!("窗口切换 {count} 窗口，打开 {open}µs，方向键处理与提交 n=120 median={}µs p95={}µs max={}µs", (samples[59]+samples[60])/2, samples[113], samples[119]));
+                    pump(180);
                     save("switcher");
                 }
                 with(|a| a.on_pop(|a| if a.switch_open() { a.close_pop(); }));

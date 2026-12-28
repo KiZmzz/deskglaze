@@ -176,7 +176,7 @@ pub struct View {
     pub closed_at: Option<(u32, Instant)>,
 }
 impl View {
-    fn new(g: &Gfx, i: &Info) -> windows::core::Result<View> {
+    pub(crate) fn new(g: &Gfx, i: &Info) -> windows::core::Result<View> {
         let (bar, dock) = (Bar::new(g, i.scale)?, Dock::new(g, i.scale)?);
         let top = ctl_window(w!("top"))?;
         let edge = [top, match ctl_window(w!("bottom")) { Ok(h) => h, Err(e) => { unsafe { let _ = DestroyWindow(top); } return Err(e); } }];

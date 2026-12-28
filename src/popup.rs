@@ -55,6 +55,7 @@ pub fn slider(g: &Gfx, hits: &mut Vec<(R, Act)>, x: f32, y: f32, w: f32, v: f32,
 
 #[derive(Clone, Debug)]
 pub enum Act {
+    SwitchMore, SwitchMinimizeDisplay,
     None, Launch(String, String), Keys(Vec<VIRTUAL_KEY>), Activate(isize), CloseWin(isize), CloseAll(Vec<isize>), /** 结束任务：(名称, 进程) */ End(String, Vec<crate::end::Proc>), Min(isize), Zoom(isize), MinAll(Vec<isize>),
     Pin(String), Unpin(String), /** 分组里的一个应用 */ Kid(String), /** 解散分组，或把一个移出来 */ Ungroup(String), Cmd(isize, u32), Sub(isize, isize, i32), Confirm(String, Box<Act>), Lock, Sleep, Hibernate, Shut(&'static str), Settings, Quit,
     EmptyBin, Vol, Mute, Bright, Wifi, Bt, /** 无线局域网面板 */ Wlan(crate::wifi::Do), Dark, Output(String), Media(u8), NoteOpen(u32, String), NoteDel(u32), NoteDelMany(Vec<u32>), NoteGroup(String), NoteMute(String), NoteClear, NoteAsk, Month(i32),
@@ -317,6 +318,13 @@ impl Drop for Popup {
     }
 }
 impl Popup {
+    // 关闭和最小化按钮位于卡片内部；悬停它们时整张卡片的按钮也会变化。
+    pub(crate) fn switch_hover_damage(&mut self) {
+        let Kind::Switcher(s) = &mut self.kind else { return };
+        if let Some((r, _)) = self.hits.iter().find(|(r, _)| r.has(self.mouse.0, self.mouse.1)) {
+            s.include(r.inset(-10.));
+        }
+    }
     pub fn switch_reset_hover(&mut self) {
         self.mouse = (-1., -1.);
         self.skip_move = Some(crate::dock::cursor_pt());
@@ -1669,7 +1677,15 @@ impl App {
             self.glance_sync();
             return;
         }
-        if p.hit() != was || inside(old) != inside(m) {
+        if matches!(p.kind, Kind::Switcher(_)) {
+            if p.hit() != was {
+                p.mouse = old;
+                p.switch_hover_damage();
+                p.mouse = m;
+                p.switch_hover_damage();
+                self.draw_pop();
+            }
+        } else if p.hit() != was || inside(old) != inside(m) {
             if toast { self.untimer(T_TOAST); self.draw_toast() }
             else {
                 if is_menu { self.sync_menu_child(); }
@@ -1749,7 +1765,12 @@ impl App {
             crate::settings::edge(h, None);
             self.untimer(T_APPS_TIP);
             if self.menu_sub_hwnd == h { self.cancel_menu_sub(); }
-            if let Some(p) = &mut self.pop { p.mouse = (-1.0, -1.0); p.tip_key.clear(); p.tip_ready = false; }
+            if let Some(p) = &mut self.pop {
+                p.switch_hover_damage();
+                p.mouse = (-1.0, -1.0);
+                p.tip_key.clear();
+                p.tip_ready = false;
+            }
             self.glance_sync();
             self.draw_pop();
             self.timer(T_LEAVE, 220);
@@ -2326,6 +2347,24 @@ impl App {
     }
 
     pub fn run(&mut self, a: Act) {
+        // in_sub temporarily swaps the switcher into self.sub.
+        if matches!(self.sub.as_ref().map(|p| &p.kind), Some(Kind::Switcher(_))) {
+            match a {
+                Act::Reload => self.dirty(),
+                Act::SwitchMinimizeDisplay => {
+                    for w in &self.wins {
+                        if w.mon == self.mon && !w.other_desktop && taskbar::pid_of(tasks::hw(w.hwnd)) == w.pid {
+                            tasks::minimize(w.hwnd);
+                        }
+                    }
+                    self.dirty();
+                }
+                _ => {}
+            }
+            if matches!(a, Act::Reload | Act::SwitchMinimizeDisplay) {
+                return self.close_pop_ex(false);
+            }
+        }
         // 留在面板内的操作
         match &a {
             Act::Vol | Act::Bright | Act::CtlSlide(_) | Act::Slide(_) | Act::PlugSlide(_) | Act::UiSlide(_) | Act::PlugGrip(_) | Act::ModGrip(_) | Act::WinMove | Act::WinSize(_) | Act::None => return,

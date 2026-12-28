@@ -80,12 +80,13 @@ pub fn texture(rgb: [u8; 3]) -> [u8; 4096] {
     let mut px = [0; 4096];
     for (i, p) in px.chunks_exact_mut(4).enumerate() {
         let r = ((i % 32) as f32 - 15.5).hypot((i / 32) as f32 - 15.5) / 16.;
-        let a = if r < 0.22 {
-            0.90 - 0.48 * r / 0.22
-        } else if r < 0.50 {
-            0.42 - 0.32 * (r - 0.22) / 0.28
+        // 32px 贴图缩至 3–4 个逻辑点时，双线性采样可能落在中心两侧。
+        let a = if r < 0.38 {
+            0.92 - 0.28 * r / 0.38
+        } else if r < 0.68 {
+            0.64 - 0.54 * (r - 0.38) / 0.30
         } else {
-            0.20 * (1. - r).max(0.)
+            0.10 * (1. - r).max(0.) / 0.32
         };
         p[0] = (rgb[2] as f32 * a).round() as u8;
         p[1] = (rgb[1] as f32 * a).round() as u8;

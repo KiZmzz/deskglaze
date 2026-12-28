@@ -24,6 +24,7 @@ const NEXT: u16 = 0x100;
 const PREV: u16 = 0x101;
 const SAME: u16 = 0x102;
 const SAME_BACK: u16 = 0x103;
+pub const ALT_NUMBER: u16 = 0x200;
 static READY: AtomicBool = AtomicBool::new(false);
 pub fn inventory(ready: bool) {
     READY.store(ready, SeqCst);
@@ -101,7 +102,11 @@ pub unsafe fn keyboard(ui: isize, k: &KBDLLHOOKSTRUCT, vk: VIRTUAL_KEY, down: bo
         && (matches!(vk, VK_ESCAPE | VK_RETURN | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_BACK)
             || (49..=57).contains(&vk.0))
     {
-        vk.0
+        if (49..=57).contains(&vk.0) {
+            ALT_NUMBER | vk.0
+        } else {
+            vk.0
+        }
     } else if on(VK_CONTROL) || (id == 0 && SKIP_FULL.load(SeqCst) && FULL.load(SeqCst)) {
         return false;
     } else if vk == VK_TAB {
@@ -183,7 +188,7 @@ impl Session {
             self.model.step(delta);
         }
     }
-    fn include(&mut self, r: R) {
+    pub(super) fn include(&mut self, r: R) {
         self.dirty = Some(self.dirty.map_or(r, |a| {
             let (x, y) = (r.x.min(a.x), r.y.min(a.y));
             R::new(x, y, (r.x + r.w).max(a.x + a.w) - x, (r.y + r.h).max(a.y + a.h) - y)
@@ -194,8 +199,10 @@ impl Session {
             return;
         }
         if self.dots.is_none() {
-            let body = if g.lit() { [230, 235, 240] } else { [140, 145, 153] };
-            if let (Some(a), Some(b)) = (g.bitmap(32, &dust::texture(body)), g.bitmap(32, &dust::texture([250, 250, 255]))) {
+            let body = if g.lit() { [230, 235, 240] } else { [59, 74, 108] };
+            if let (Some(a), Some(b)) =
+                (g.bitmap(32, &dust::texture(body)), g.bitmap(32, &dust::texture([250, 250, 255])))
+            {
                 self.dots = Some([a, b]);
             }
         }
@@ -236,13 +243,14 @@ fn foreground() -> isize {
 }
 fn card(w: &tasks::Win, name: Option<&str>) -> Card {
     let exe = w.exe.rsplit('\\').next().unwrap_or("");
-    let app = name.filter(|n| !n.is_empty()).unwrap_or_else(|| exe.strip_suffix(".exe").unwrap_or(exe));
+    let stem = exe.strip_suffix(".exe").or_else(|| exe.strip_suffix(".EXE")).unwrap_or(exe);
+    let app = name.filter(|n| !n.is_empty()).unwrap_or(if stem.is_empty() { &w.title } else { stem });
     Card {
         hwnd: w.hwnd,
         pid: w.pid,
         key: w.key.clone(),
         exe: w.exe.clone(),
-        title: if w.title.is_empty() { app.into() } else { w.title.clone() },
+        title: w.title.clone(),
         app: app.into(),
         search: format!("{} {} {} {}", app, exe, w.aumid, w.title).to_lowercase(),
         minimized: unsafe { IsIconic(tasks::hw(w.hwnd)).as_bool() },
@@ -261,8 +269,13 @@ impl App {
     fn switch_cards(&self) -> Vec<Card> {
         let mut wins: Vec<_> = self.wins.iter().filter(|w| !self.cfg.switch_here || !w.other_desktop).collect();
         wins.sort_unstable_by_key(|w| w.z_order);
-        let names: std::collections::HashMap<_, _> =
-            crate::dock::flat(&self.dock.items).map(|i| (i.key.as_str(), i.name.as_str())).collect();
+        // Dock 找不到显示名称时会借用首个窗口标题，避免把文档名当成同组所有窗口的应用名。
+        let titles: std::collections::HashSet<_> = wins.iter().map(|w| (w.key.as_str(), w.title.as_str())).collect();
+        let names: std::collections::HashMap<_, _> = crate::dock::flat(&self.dock.items)
+            .chain(&self.dock.others)
+            .filter(|i| i.pinned || i.wins.len() < 2 || !titles.contains(&(i.key.as_str(), i.name.as_str())))
+            .map(|i| (i.key.as_str(), i.name.as_str()))
+            .collect();
         wins.into_iter().map(|w| card(w, names.get(w.key.as_str()).copied())).collect()
     }
     pub fn switch_refresh(&mut self) {
@@ -301,8 +314,8 @@ impl App {
         if cards.is_empty() && s.departures.is_empty() {
             return self.close_pop_ex(false);
         }
-        let reflow =
-            slide && s.departures.iter().any(|d| rank.contains_key(&d.id) && !cards.iter().any(|c| (c.hwnd, c.pid) == d.id));
+        let reflow = slide
+            && s.departures.iter().any(|d| rank.contains_key(&d.id) && !cards.iter().any(|c| (c.hwnd, c.pid) == d.id));
         let old = if reflow { grid.positions(s) } else { Vec::new() };
         s.shifts.clear();
         s.model.replace(cards);
@@ -312,7 +325,7 @@ impl App {
                 let Some(&(_, from)) = old.iter().find(|(key, _)| *key == id) else { continue };
                 // 跨行的卡片直接落位，避免从右往左扫过整排窗口。
                 if from.y == to.y && from.x != to.x {
-                    let bounds = R::new(from.x.min(to.x), to.y, to.w + (from.x - to.x).abs(), to.h).inset(-16.);
+                    let bounds = R::new(from.x.min(to.x), to.y, to.w + (from.x - to.x).abs(), to.h).inset(-22.);
                     s.shifts.push((id.0, Motion { from, to, bounds, start }));
                 }
             }
@@ -378,8 +391,14 @@ impl App {
         let same = matches!(key, SAME | SAME_BACK);
         let back = matches!(key, PREV | SAME_BACK);
         let group = self.wins.iter().find(|w| same && w.hwnd == current).map(|w| &w.key);
-        let eligible =
-            self.wins.iter().filter(|w| (!self.cfg.switch_here || !w.other_desktop) && group.is_none_or(|k| k == &w.key));
+        if same && group.is_none() {
+            end(id);
+            return;
+        }
+        let eligible = self
+            .wins
+            .iter()
+            .filter(|w| (!self.cfg.switch_here || !w.other_desktop) && group.is_none_or(|k| k == &w.key));
         let Some(target) = model::quick(eligible.map(|w| (w.hwnd, w.pid, w.z_order)), &self.mru, current, back) else {
             end(id);
             return;
@@ -465,6 +484,9 @@ impl App {
     // 自检只模拟卡片离场，不向任何窗口发送关闭请求。
     #[cfg(feature = "shot")]
     pub fn switch_dust_preview(&mut self) -> usize {
+        if !self.cfg.switch_dust {
+            return 0;
+        }
         let grid = self.switch_grid();
         let Some(Popup { kind: Kind::Switcher(s), .. }) = &mut self.pop else { return 0 };
         for (id, q) in grid.positions(s).into_iter().take(dust::LIMIT) {
@@ -529,6 +551,12 @@ impl App {
         if !self.switch_open() {
             return;
         }
+        if self.sub.is_some() {
+            self.sub = None;
+            if key == VK_ESCAPE.0 {
+                return;
+            }
+        }
         let grid = self.switch_grid();
         let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
@@ -570,8 +598,8 @@ impl App {
                 }
                 return;
             }
-            _ if (49..=57).contains(&key) && !m.pinned => {
-                let i = (key - 49) as usize;
+            _ if key & ALT_NUMBER != 0 && (49..=57).contains(&(key & !ALT_NUMBER)) => {
+                let i = ((key & !ALT_NUMBER) - 49) as usize;
                 if i < m.visible.len() {
                     m.index = i;
                     return self.switch_commit();
@@ -592,27 +620,21 @@ impl App {
                 session.shifts.clear();
                 return self.switch_redraw();
             }
-            // 同一页只提交包含新旧选框的区域。鼠标悬停或换页时整页刷新。
+            // 同页只提交新旧选框和之前悬停的区域，连按时从动画当前位置继续。
             let n = grid.size();
             if old / n == m.index / n {
-                let (i, j) = (old % n, m.index % n);
-                let p = self.pop.as_mut().unwrap();
-                if p.mouse.0 < 0. {
-                    let mut cards = p.hits.iter().filter_map(|(q, a)| matches!(a, Act::Activate(_)).then_some(*q));
-                    if let (Some(a), Some(b)) = (cards.clone().nth(i), cards.nth(j)) {
-                        if let Kind::Switcher(s) = &mut p.kind {
-                            let from = s.motion.take().map_or(a, |m| m.rect());
-                            let (x, y) = (from.x.min(a.x).min(b.x), from.y.min(a.y).min(b.y));
-                            let bounds =
-                                R::new(x, y, from.x.max(a.x).max(b.x) + b.w - x, from.y.max(a.y).max(b.y) + b.h - y)
-                                    .inset(-16.);
-                            s.dirty = Some(bounds);
-                            if crate::fade::on() && (from.y - b.y).abs() < 1. && (from.x - b.x).abs() < b.w * 1.8 {
-                                s.motion = Some(Motion { from, to: b, bounds, start: std::time::Instant::now() });
-                            }
-                        }
-                    }
+                let (a, b) = (grid.slot(old % n), grid.slot(m.index % n));
+                let from = session.motion.take().map_or(a, |motion| {
+                    session.include(motion.bounds);
+                    motion.rect()
+                });
+                let (x, y) = (from.x.min(b.x), from.y.min(b.y));
+                let bounds = R::new(x, y, (from.x - b.x).abs() + b.w, (from.y - b.y).abs() + b.h).inset(-22.);
+                session.include(bounds);
+                if crate::fade::on() && (from.y - b.y).abs() < 1. && (from.x - b.x).abs() < b.w * 1.8 {
+                    session.motion = Some(Motion { from, to: b, bounds, start: Instant::now() });
                 }
+                self.pop.as_mut().unwrap().switch_hover_damage();
             }
         }
         self.switch_redraw();
@@ -642,6 +664,19 @@ impl App {
         let Some(Popup { kind: Kind::Switcher(s), hits, .. }) = &mut self.pop else { return };
         let m = &mut s.model;
         match hit {
+            Some(Act::SwitchMore) => {
+                use crate::popup::{mi, sep};
+                m.pinned = true;
+                let menu = vec![
+                    mi(t!("switch.refresh"), Act::Reload),
+                    mi(t!("switch.minimize"), Act::SwitchMinimizeDisplay),
+                    sep(),
+                    mi(t!("switch.title"), Act::Goto(crate::settings::SWITCHER)),
+                ];
+                let (x, y) = self.pop.as_ref().unwrap().mouse;
+                self.open_sub(menu, (x * self.scale) as i32, (y * self.scale) as i32);
+                return;
+            }
             Some(Act::Goto(page)) => {
                 self.close_pop_ex(false);
                 self.home(|a| {
@@ -649,10 +684,6 @@ impl App {
                     a.in_prefs(|a| a.setting(Act::Tab(page)));
                 });
                 return;
-            }
-            Some(Act::Reload) => {
-                m.pinned = true;
-                self.dirty();
             }
             Some(Act::Activate(h)) => {
                 if let Some(i) = m.visible.iter().position(|&j| m.cards[j].hwnd == h) {
@@ -672,9 +703,11 @@ impl App {
                     tasks::minimize(h);
                 } else {
                     tasks::close(h);
-                    if let Some(&(rect, _)) = hits.iter().find(|(_, a)| matches!(a,Act::Activate(v) if *v==h)) {
-                        s.depart(&self.g, id, rect);
-                        s.skip_closing(1);
+                    if self.cfg.switch_dust {
+                        if let Some(&(rect, _)) = hits.iter().find(|(_, a)| matches!(a,Act::Activate(v) if *v==h)) {
+                            s.depart(&self.g, id, rect);
+                            s.skip_closing(1);
+                        }
                     }
                 }
                 self.timer(crate::app::T_REFRESH, 100);
