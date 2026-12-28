@@ -33,6 +33,15 @@ impl Grid {
     fn card_rect(&self, s: &Session, i: usize, h: isize) -> R {
         s.shifts.iter().find(|(id, _)| *id == h).map_or_else(|| self.slot(i), |(_, m)| m.rect())
     }
+    /// 选框在 r 时会改变样子的范围：选框自己，加上它压到的卡片
+    pub(super) fn touched(&self, r: R) -> R {
+        let (mut x0, mut y0, mut x1, mut y1) = (r.x, r.y, r.x + r.w, r.y + r.h);
+        for q in (0..self.size()).map(|i| self.slot(i)).filter(|q| cover(r, *q) > 0.) {
+            (x0, y0) = (x0.min(q.x), y0.min(q.y));
+            (x1, y1) = (x1.max(q.x + q.w), y1.max(q.y + q.h));
+        }
+        R::new(x0, y0, x1 - x0, y1 - y0).inset(-22.)
+    }
     pub(super) fn slot(&self, i: usize) -> R {
         R::new(
             M + 28. + (i % self.cols) as f32 * self.cw,
@@ -43,6 +52,12 @@ impl Grid {
     }
 }
 
+/// 选框盖住了这张卡片的几成
+fn cover(halo: R, q: R) -> f32 {
+    let w = (halo.x + halo.w).min(q.x + q.w) - halo.x.max(q.x);
+    let h = (halo.y + halo.h).min(q.y + q.h) - halo.y.max(q.y);
+    (w.max(0.) * h.max(0.) / (q.w * q.h)).min(1.)
+}
 pub(super) fn tile(q: R) -> R {
     R::new(q.x + 8., q.y + 8., q.w - 16., q.h - 38.)
 }
@@ -331,10 +346,13 @@ impl App {
                 hits.push((chip, Act::App(String::new())));
             }
         }
+        let mut ring = None;
         if page.is_empty() && s.departures.is_empty() {
             g.text(t!("switch.empty"), stage, 15., false, Al::C, g.fg2());
         } else if let Some(c) = m.selected().filter(|c| !s.closing(c)) {
-            halo(g, s.motion.as_ref().map_or_else(|| grid.card_rect(s, m.index - start, c.hwnd), Motion::rect));
+            let r = s.motion.as_ref().map_or_else(|| grid.card_rect(s, m.index - start, c.hwnd), Glide::rect);
+            halo(g, r);
+            ring = Some(r);
         }
         for (i, &idx) in page.iter().enumerate() {
             let c = &m.cards[idx];
@@ -345,16 +363,8 @@ impl App {
             let (active, hover) = (start + i == m.index, slot.has(mx, my));
             hits.push((slot, Act::Activate(c.hwnd)));
             let q = if crate::fade::on() && view != 1 {
-                magnify(
-                    slot,
-                    if active {
-                        0.032
-                    } else if hover {
-                        0.012
-                    } else {
-                        0.
-                    },
-                )
+                // 跟着选框一起放大缩小，不等选框到了再跳
+                magnify(slot, ring.map_or(0., |r| 0.032 * cover(r, slot)).max(if hover { 0.012 } else { 0. }))
             } else {
                 slot
             };
@@ -508,6 +518,29 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn glide_reaches_any_card_smoothly() {
+        let g = fit(1920., 1000., 256., 5, true, 10);
+        for hz in [60., 144., 240.] {
+            // 从第一行末尾到第二行开头，中途又改去末尾
+            let mut m = Glide::new(g.slot(4), g.slot(5));
+            let (mut last, mut far) = (m.rect(), 0_f32);
+            for i in 0..(hz * 0.6) as usize {
+                if i == (hz * 0.05) as usize {
+                    m.to = g.slot(9);
+                }
+                m.go(1. / hz);
+                let r = m.rect();
+                far = far.max((r.x - last.x).hypot(r.y - last.y));
+                last = r;
+            }
+            assert_eq!((last.x, last.y), (g.slot(9).x, g.slot(9).y));
+            assert!(far < 14_000. / hz, "{hz}Hz 单帧跳了 {far}");
+        }
+        assert_eq!((cover(g.slot(1), g.slot(1)), cover(g.slot(1), g.slot(2))), (1., 0.));
+        let (t, s) = (g.touched(g.slot(1)), g.slot(1).inset(-22.));
+        assert_eq!((t.x, t.y, t.w, t.h), (s.x, s.y, s.w, s.h));
+    }
     #[test]
     fn panel_hugs_its_windows() {
         let two = fit(1920., 1000., 256., 5, true, 2);

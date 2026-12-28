@@ -220,7 +220,24 @@ pub fn run() {
                 } else {
                     samples.sort_unstable();
                     say(format!("窗口切换 {count} 窗口，打开 {open}µs，方向键处理与提交 n=120 median={}µs p95={}µs max={}µs", (samples[59]+samples[60])/2, samples[113], samples[119]));
-                    pump(180);
+                    // 连按时每一帧的耗时，和选框每帧走了多远
+                    crate::fade::set(1.);
+                    let (mut cost, mut path) = (Vec::new(), Vec::new());
+                    for _ in 0..count * 2 {
+                        with(|a| a.on_pop(|a| a.switch_key(VK_RIGHT.0)));
+                        for _ in 0..8 {
+                            let t = Instant::now();
+                            with(|a| a.tick());
+                            cost.push(t.elapsed().as_micros());
+                            with(|a| if let Some(popup::Popup { kind: popup::Kind::Switcher(s), .. }) = &a.pop {
+                                path.push(s.motion.as_ref().map(|m| { let r = m.rect(); (r.x as i32, r.y as i32) }));
+                            });
+                            crate::vsync();
+                        }
+                    }
+                    cost.sort_unstable();
+                    say(format!("选框移动 {} 帧，每帧 median={}µs p95={}µs max={}µs 轨迹 {:?}", cost.len(), cost[cost.len() / 2], cost[cost.len() * 95 / 100], cost[cost.len() - 1], &path[..count * 8]));
+                    pump(400);
                     save("switcher");
                 }
                 with(|a| a.on_pop(|a| if a.switch_open() { a.close_pop(); }));

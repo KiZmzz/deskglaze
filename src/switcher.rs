@@ -195,7 +195,7 @@ pub struct Session {
     pub layout: Vec<(isize, R, bool)>,
     pub scale: f32,
     pub dirty: Option<R>,
-    pub motion: Option<Motion>,
+    pub motion: Option<Glide>,
     pub pressed: Option<usize>,
     pub group_start: usize,
     high: Option<u16>,
@@ -312,6 +312,50 @@ impl Motion {
             self.to.w,
             self.to.h,
         )
+    }
+}
+/// 选框的弹簧，参数同 Wisp。连按时换目标不清速度，移动不会一顿一顿
+#[derive(Clone, Debug)]
+pub struct Glide {
+    at: (f32, f32),
+    v: (f32, f32),
+    to: R,
+    last: Instant,
+}
+impl Glide {
+    fn new(from: R, to: R) -> Glide {
+        Glide { at: (from.x, from.y), v: (0., 0.), to, last: Instant::now() }
+    }
+    pub(crate) fn rect(&self) -> R {
+        R { x: self.at.0, y: self.at.1, ..self.to }
+    }
+    fn step(&mut self) -> bool {
+        // 偶尔慢一帧时不跳掉一大截
+        let dt = self.last.elapsed().as_secs_f32().min(0.034);
+        self.last = Instant::now();
+        self.go(dt)
+    }
+    /// 前进 dt 秒，停稳后返回真
+    fn go(&mut self, dt: f32) -> bool {
+        const W: f32 = std::f32::consts::TAU / 0.22;
+        const Z: f32 = 0.82;
+        let wd = W * (1. - Z * Z).sqrt();
+        let (sin, cos) = (wd * dt).sin_cos();
+        let e = (-Z * W * dt).exp();
+        let axis = |at: &mut f32, v: &mut f32, to: f32| {
+            let a = *at - to;
+            let b = (*v + Z * W * a) / wd;
+            let x = e * (a * cos + b * sin);
+            *v = e * wd * (b * cos - a * sin) - Z * W * x;
+            *at = to + x;
+            x.abs() < 0.3 && v.abs() < 10.
+        };
+        let x = axis(&mut self.at.0, &mut self.v.0, self.to.x);
+        let y = axis(&mut self.at.1, &mut self.v.1, self.to.y);
+        if x && y {
+            self.at = (self.to.x, self.to.y);
+        }
+        x && y
     }
 }
 fn valid(c: &Card) -> bool {
@@ -710,16 +754,20 @@ impl App {
         n
     }
     pub fn switch_tick(&mut self) {
+        let grid = self.switch_grid();
         let Some(s) = self.session() else { return };
         if !s.animating() {
             return;
         }
-        if let Some(m) = &s.motion {
-            let (done, r) = (m.progress() >= 1., m.bounds);
-            if done {
-                s.motion = None;
+        if let Some(mut m) = s.motion.take() {
+            // 只重画这一帧经过的卡片，跨行时也不用重画整页
+            let was = m.rect();
+            let done = m.step();
+            s.include(grid.touched(was));
+            s.include(grid.touched(m.rect()));
+            if !done {
+                s.motion = Some(m);
             }
-            s.include(r);
         }
         for i in 0..s.shifts.len() {
             s.include(s.shifts[i].1.bounds);
@@ -863,15 +911,13 @@ impl App {
             let n = grid.size();
             if old / n == m.index / n {
                 let (a, b) = (grid.slot(old % n), grid.slot(m.index % n));
-                let from = session.motion.take().map_or(a, |motion| {
-                    session.include(motion.bounds);
-                    motion.rect()
-                });
-                let (x, y) = (from.x.min(b.x), from.y.min(b.y));
-                let bounds = R::new(x, y, (from.x - b.x).abs() + b.w, (from.y - b.y).abs() + b.h).inset(-22.);
-                session.include(bounds);
-                if crate::fade::on() && (from.y - b.y).abs() < 1. && (from.x - b.x).abs() < b.w * 1.8 {
-                    session.motion = Some(Motion { from, to: b, bounds, start: Instant::now(), secs: 0.16 });
+                let mut glide = session.motion.take().unwrap_or_else(|| Glide::new(a, b));
+                glide.to = b;
+                for r in [a, b, glide.rect()] {
+                    session.include(grid.touched(r));
+                }
+                if crate::fade::on() {
+                    session.motion = Some(glide);
                 }
                 self.pop.as_mut().unwrap().switch_hover_damage();
             }
