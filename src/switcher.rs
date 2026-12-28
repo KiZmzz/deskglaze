@@ -68,7 +68,9 @@ pub fn dismiss(id: usize, hwnd: HWND) {
 // 配对吞掉已接管键的抬起，即使 Alt 先松开。绝不吞 Alt 自身的抬起。
 thread_local! { static EAT: std::cell::Cell<[u64;4]> = const { std::cell::Cell::new([0;4]) }; }
 pub unsafe fn keyboard(ui: isize, k: &KBDLLHOOKSTRUCT, vk: VIRTUAL_KEY, down: bool) -> bool {
-    if !enabled() || k.flags.contains(LLKHF_INJECTED) || vk.0 > 255 {
+    // 远程桌面也会标记 LLKHF_INJECTED。自身补发的按键已由 winkey 的 MARK 过滤，
+    // 这里仅排除低完整性来源，按下和松开采用同一规则。
+    if !enabled() || k.flags.contains(LLKHF_LOWER_IL_INJECTED) || vk.0 > 255 {
         return false;
     }
     let on = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
