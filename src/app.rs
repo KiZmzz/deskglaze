@@ -978,8 +978,8 @@ impl App {
             if n.hide_taskbar { if taskbar::spawn_watchdog() { taskbar::hide(); } } else { taskbar::restore(true); }
             self.timer(T_RESERVE, 1200);
         }
-        if n.switch_here != old.switch_here || n.switcher != old.switcher {
-            crate::switcher::inventory(self.wins.iter().any(|w| !n.switch_here || !w.other_desktop));
+        if n.switch_here != old.switch_here || n.switch_min != old.switch_min || n.switch_mon != old.switch_mon || n.switcher != old.switcher {
+            self.switch_inventory();
             self.switching = None;
             self.untimer(crate::switcher::T_SHOW);
         }
@@ -1184,7 +1184,7 @@ impl App {
             }
         }
         self.wins = w;
-        crate::switcher::inventory(self.wins.iter().any(|w| !self.cfg.switch_here || !w.other_desktop));
+        self.switch_inventory();
         if crate::switcher::showing() { self.on_pop(|a| a.switch_refresh()); }
         self.remember_shots(None);
         self.win_order.retain(|h| self.wins.iter().any(|w| w.hwnd == *h));

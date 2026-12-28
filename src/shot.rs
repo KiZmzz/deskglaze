@@ -175,13 +175,19 @@ pub fn run() {
                 pump(400);
                 let mut n=0;
                 with(|a| a.on_pop(|a| {
-                    if v == "force" { crate::fade::set(1.); }
-                    n=a.switch_dust_preview();
+                    if v.starts_with("force") { crate::fade::set(1.); }
+                    n=a.switch_dust_preview(if v.ends_with("one") { 1 } else { usize::MAX });
                 }));
                 say(format!("粒子自检，模拟离场 {n} 张卡片，未发送关闭请求"));
                 if n>0 { save("switch-dust"); }
-                let (worst, total) = pump(350);
-                say(format!("粒子自检 350ms 内消息循环最慢 {worst:?}，累计处理 {total:?}"));
+                let (mut worst, mut total) = (Duration::ZERO, Duration::ZERO);
+                for i in 0..5 {
+                    let (w, t) = pump(240);
+                    worst = worst.max(w);
+                    total += t;
+                    if n>0 && i<4 { save(&format!("switch-dust-{i}")); }
+                }
+                say(format!("粒子自检 1200ms 内消息循环最慢 {worst:?}，累计处理 {total:?}"));
                 with(|a| a.on_pop(|a| {
                     if let Some(popup::Popup { kind: popup::Kind::Switcher(s), .. }) = &a.pop {
                         say(format!("离场后动画是否仍在运行 {}",s.animating()));

@@ -3,6 +3,7 @@
 mod dust;
 use std::{sync::Arc, time::Instant};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
+use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 #[path = "switch_model.rs"]
 mod model;
 #[path = "switch_panel.rs"]
@@ -20,6 +21,7 @@ pub const MESSAGE: u32 = WM_APP + 78;
 pub const T_SHOW: usize = 45;
 const FIRST: u16 = 0x8000;
 const RELEASE: u16 = 0;
+const SHOT: u16 = 0x300;
 const NEXT: u16 = 0x100;
 const PREV: u16 = 0x101;
 const SAME: u16 = 0x102;
@@ -53,6 +55,12 @@ pub fn fullscreen(full: bool) {
 }
 pub fn showing() -> bool {
     PANEL.load(SeqCst) != 0
+}
+/// 后台抓到了新画面。面板开着才通知，由 UI 线程只重画那一张卡片
+pub fn shot_ready(h: isize) {
+    if let Some(&ui) = crate::APP_CTL.get().filter(|_| showing()) {
+        unsafe { let _ = PostMessageW(Some(HWND(ui as _)), MESSAGE, WPARAM(h as usize), LPARAM(SHOT as isize)); }
+    }
 }
 pub fn owns(hwnd: isize) -> bool {
     hwnd != 0 && PANEL.load(SeqCst) == hwnd
@@ -194,13 +202,27 @@ pub struct Session {
     departures: Vec<Departure>,
     dots: Option<[ID2D1Bitmap; 2]>,
     shifts: Vec<(isize, Motion)>,
+    /// 决定面板大小的窗口数。只增不减，关闭和筛选时外框不跳
+    room: usize,
+    /// 卡片画面。None 表示还没抓到，收到通知后再取
+    pics: std::cell::RefCell<std::collections::HashMap<isize, Option<ID2D1Bitmap>>>,
 }
 #[derive(Clone, Debug)]
 struct Departure {
     id: (isize, u32),
     rect: R,
     start: Instant,
+    secs: f32,
+    title: String,
+    pic: Option<ID2D1Bitmap>,
+    icon: Option<ID2D1Bitmap>,
     grains: Arc<[dust::Grain]>,
+    shatter: Arc<dust::Shatter>,
+}
+impl Departure {
+    fn progress(&self) -> f32 {
+        self.start.elapsed().as_secs_f32() / self.secs
+    }
 }
 impl Session {
     pub fn animating(&self) -> bool {
@@ -223,11 +245,23 @@ impl Session {
             R::new(x, y, (r.x + r.w).max(a.x + a.w) - x, (r.y + r.h).max(a.y + a.h) - y)
         }));
     }
-    fn depart(&mut self, g: &crate::gfx::Gfx, id: (isize, u32), rect: R) {
-        if self.departures.len() >= dust::LIMIT || !crate::fade::on() {
+    fn pic(&self, g: &crate::gfx::Gfx, h: isize) -> Option<ID2D1Bitmap> {
+        self.pics
+            .borrow_mut()
+            .entry(h)
+            .or_insert_with(|| tasks::shot(h, |w, h, px| g.bitmap_wh(w, h, px)).flatten())
+            .clone()
+    }
+    fn depart(&mut self, a: &Leave, id: (isize, u32), rect: R) {
+        if self.departures.len() >= dust::LIMIT || a.fx > 1 || !crate::fade::on() {
             return;
         }
-        if self.dots.is_none() {
+        let Some(card) = self.model.cards.iter().find(|c| (c.hwnd, c.pid) == id) else { return };
+        let title = card.title.clone();
+        let icon = a.icons.get(&card.key, &card.exe, id.0, 64);
+        let g = a.g;
+        let dusty = a.fx == 1;
+        if dusty && self.dots.is_none() {
             let body = if g.lit() { [230, 235, 240] } else { [59, 74, 108] };
             if let (Some(a), Some(b)) =
                 (g.bitmap(32, &dust::texture(body)), g.bitmap(32, &dust::texture([250, 250, 255])))
@@ -235,9 +269,28 @@ impl Session {
                 self.dots = Some([a, b]);
             }
         }
-        let grains = dust::field(rect.w, rect.h, (id.0 as u64).rotate_left(17) ^ id.1 as u64);
-        self.departures.push(Departure { id, rect, start: Instant::now(), grains: grains.into() });
+        let seed = (id.0 as u64).rotate_left(17) ^ id.1 as u64;
+        let pic = if a.pics { self.pic(g, id.0) } else { None };
+        let (mut grains, mut shatter) = (Vec::new(), dust::Shatter::default());
+        if dusty {
+            grains = dust::field(rect.w, rect.h, seed);
+        } else {
+            // 同时关很多扇窗时每张少分一些，总绘制量不跟着翻倍
+            let q = panel::picture(panel::tile(rect), pic.as_ref());
+            shatter = dust::Shatter::new(q.w, q.h, (900 / (1 + self.departures.len())).max(260), seed);
+        }
+        self.departures.push(Departure {
+            id, rect, start: Instant::now(), secs: a.secs, title, pic, icon, grains: grains.into(), shatter: shatter.into(),
+        });
     }
+}
+/// 关闭动画要用到的界面资源
+struct Leave<'a> {
+    g: &'a crate::gfx::Gfx,
+    icons: &'a crate::app::Icons,
+    fx: u8,
+    secs: f32,
+    pics: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Motion {
@@ -245,10 +298,11 @@ pub struct Motion {
     to: R,
     bounds: R,
     start: std::time::Instant,
+    secs: f32,
 }
 impl Motion {
     fn progress(&self) -> f32 {
-        (self.start.elapsed().as_secs_f32() / 0.16).min(1.)
+        (self.start.elapsed().as_secs_f32() / self.secs).min(1.)
     }
     fn rect(&self) -> R {
         let k = 1. - (1. - self.progress()).powi(3);
@@ -306,8 +360,72 @@ impl App {
             _ => None,
         }
     }
+    /// 只看当前显示器时返回那块屏：面板开着以面板所在屏为准，否则看鼠标
+    fn switch_mon(&self) -> Option<isize> {
+        if !self.cfg.switch_mon {
+            return None;
+        }
+        let panel = PANEL.load(SeqCst);
+        Some(unsafe {
+            if panel != 0 {
+                MonitorFromWindow(tasks::hw(panel), MONITOR_DEFAULTTONEAREST)
+            } else {
+                let mut p = POINT::default();
+                let _ = GetCursorPos(&mut p);
+                MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST)
+            }
+        }
+        .0 as isize)
+    }
+    fn switch_wants(&self, w: &tasks::Win, mon: Option<isize>) -> bool {
+        let h = tasks::hw(w.hwnd);
+        (!self.cfg.switch_here || !w.other_desktop)
+            && (self.cfg.switch_min || !unsafe { IsIconic(h) }.as_bool())
+            && mon.is_none_or(|m| unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) }.0 as isize == m)
+    }
+    pub fn switch_inventory(&self) {
+        let mon = self.switch_mon();
+        inventory(self.wins.iter().any(|w| self.switch_wants(w, mon)));
+    }
+    /// 0 抓好的画面，1 DWM 实时画面，2 应用图标。关掉窗口预览后不留画面，改用实时的
+    pub(crate) fn switch_view(&self) -> u8 {
+        if self.cfg.switch_view == 0 && !self.cfg.previews { 1 } else { self.cfg.switch_view }
+    }
+    // 先用手头的画面立即显示，再请后台给这一页补新的
+    fn switch_shoot(&mut self) {
+        if self.switch_view() != 0 {
+            return;
+        }
+        let grid = self.switch_grid();
+        let Some(Popup { kind: Kind::Switcher(s), .. }) = &self.pop else { return };
+        let now = Instant::now();
+        let page: Vec<isize> = grid.positions(s).into_iter().map(|((h, _), _)| h).collect();
+        for h in page {
+            let w = tasks::hw(h);
+            let fresh = tasks::has_shot(h) && self.shots.get(&h).is_some_and(|t| now.duration_since(*t).as_millis() < 1500);
+            if !fresh && !unsafe { IsIconic(w) }.as_bool() && !tasks::self_drawn(w) {
+                self.shots.insert(h, now);
+                tasks::shoot(h);
+            }
+        }
+    }
+    fn switch_shot(&mut self, h: isize) {
+        if self.switch_view() != 0 {
+            return;
+        }
+        let grid = self.switch_grid();
+        let Some(s) = self.session() else { return };
+        s.pics.get_mut().remove(&h);
+        let Some((_, r)) = grid.positions(s).into_iter().find(|((v, _), _)| *v == h) else { return };
+        s.include(r.inset(-10.));
+        // 动画进行中下一帧自然会画到
+        if !s.animating() {
+            self.draw_pop();
+        }
+    }
     fn switch_cards(&self) -> Vec<Card> {
-        let mut wins: Vec<_> = self.wins.iter().filter(|w| !self.cfg.switch_here || !w.other_desktop).collect();
+        let mon = self.switch_mon();
+        let mut wins: Vec<_> = self.wins.iter().filter(|w| self.switch_wants(w, mon)).collect();
         wins.sort_unstable_by_key(|w| w.z_order);
         // Dock 找不到显示名称时会借用首个窗口标题，避免把文档名当成同组所有窗口的应用名。
         let titles: std::collections::HashSet<_> = wins.iter().map(|w| (w.key.as_str(), w.title.as_str())).collect();
@@ -319,13 +437,17 @@ impl App {
         wins.into_iter().map(|w| card(w, names.get(w.key.as_str()).copied())).collect()
     }
     pub fn switch_refresh(&mut self) {
+        self.switch_sync(false);
+    }
+    fn switch_sync(&mut self, force: bool) {
         if !self.switch_open() {
             return;
         }
         // 刷新通知也可能仅仅是焦点改变。窗口清单仍按句柄排序，未变化时不重建标题、搜索串和分组。
         if let Some(Popup { kind: Kind::Switcher(s), .. }) = &self.pop {
-            let eligible = |w: &tasks::Win| !self.cfg.switch_here || !w.other_desktop;
-            if self.wins.iter().filter(|w| eligible(w)).count() == s.model.cards.len()
+            let mon = self.switch_mon();
+            let eligible = |w: &tasks::Win| self.switch_wants(w, mon);
+            if !force && self.wins.iter().filter(|w| eligible(w)).count() == s.model.cards.len()
                 && s.model.cards.iter().all(|c| {
                     self.wins.binary_search_by_key(&c.hwnd, |w| w.hwnd).is_ok_and(|i| {
                         let w = &self.wins[i];
@@ -342,8 +464,15 @@ impl App {
         }
         let mut cards = self.switch_cards();
         let grid = self.switch_grid();
-        let slide = !self.cfg.switch_live && crate::fade::on();
+        let slide = self.switch_view() != 1 && crate::fade::on();
         let s = self.session().unwrap();
+        cards.retain(valid);
+        // 还在碎的卡片先占着原位，散完再让别的卡片补过来
+        for d in &s.departures {
+            if !cards.iter().any(|c| (c.hwnd, c.pid) == d.id) {
+                cards.extend(s.model.cards.iter().find(|c| (c.hwnd, c.pid) == d.id).cloned());
+            }
+        }
         // 不跟随 Z 序重排。打开后新增的窗口放在最后。
         let rank: std::collections::HashMap<_, _> =
             s.model.cards.iter().enumerate().map(|(i, c)| ((c.hwnd, c.pid), i)).collect();
@@ -354,19 +483,21 @@ impl App {
         if cards.is_empty() && s.departures.is_empty() {
             return self.close_pop_ex(false);
         }
-        let reflow = slide
-            && s.departures.iter().any(|d| rank.contains_key(&d.id) && !cards.iter().any(|c| (c.hwnd, c.pid) == d.id));
+        let reflow = slide && s.model.cards.iter().any(|o| !cards.iter().any(|c| (c.hwnd, c.pid) == (o.hwnd, o.pid)));
         let old = if reflow { grid.positions(s) } else { Vec::new() };
         s.shifts.clear();
+        s.room = s.room.max(cards.len());
         s.model.replace(cards);
+        let grid = self.switch_grid();
+        let s = self.session().unwrap();
         if reflow {
             let start = Instant::now();
             for (id, to) in grid.positions(s) {
                 let Some(&(_, from)) = old.iter().find(|(key, _)| *key == id) else { continue };
-                // 跨行的卡片直接落位，避免从右往左扫过整排窗口。
-                if from.y == to.y && from.x != to.x {
-                    let bounds = R::new(from.x.min(to.x), to.y, to.w + (from.x - to.x).abs(), to.h).inset(-22.);
-                    s.shifts.push((id.0, Motion { from, to, bounds, start }));
+                if from.y != to.y || from.x != to.x {
+                    let (x, y) = (from.x.min(to.x), from.y.min(to.y));
+                    let bounds = R::new(x, y, to.w + (from.x - to.x).abs(), to.h + (from.y - to.y).abs()).inset(-22.);
+                    s.shifts.push((id.0, Motion { from, to, bounds, start, secs: 0.26 }));
                 }
             }
         }
@@ -376,12 +507,21 @@ impl App {
         self.switch_redraw();
     }
     pub fn switch_event(&mut self, id: usize, key: u16) {
+        if key == SHOT {
+            self.on_pop(|a| {
+                let open = a.switch_open();
+                if open { a.switch_shot(id as isize); }
+                open
+            });
+            return;
+        }
         if !enabled() || id == 0 {
             return;
         }
         let first = key & FIRST != 0;
         let key = key & !FIRST;
         if self.on_pop(|a| {
+            let hold = a.cfg.switch_hold;
             let Some(s) = a.session() else { return false };
             if s.id != id {
                 if first && s.model.pinned && matches!(key, NEXT | PREV | SAME | SAME_BACK) {
@@ -391,7 +531,12 @@ impl App {
                 }
             }
             if key == RELEASE {
-                if s.model.release().is_some() {
+                if !hold {
+                    if !s.model.pinned {
+                        s.model.pinned = true;
+                        a.switch_redraw();
+                    }
+                } else if s.model.release().is_some() {
                     a.switch_commit();
                 }
             } else {
@@ -436,17 +581,18 @@ impl App {
             end(id);
             return;
         }
+        let mon = self.switch_mon();
         let eligible = self
             .wins
             .iter()
-            .filter(|w| (!self.cfg.switch_here || !w.other_desktop) && group.is_none_or(|k| k == &w.key));
+            .filter(|w| self.switch_wants(w, mon) && group.is_none_or(|k| k == &w.key));
         let Some(target) = model::quick(eligible.map(|w| (w.hwnd, w.pid, w.z_order)), &self.mru, current, back) else {
             end(id);
             return;
         };
         self.switching = Some(Pending { id, origin: current, same, back, target });
         // 快按走直接激活路径，不创建窗口、不申请缩略图。
-        self.timer(T_SHOW, 75);
+        self.timer(T_SHOW, (self.cfg.switch_wait as u32).max(10));
     }
     /// 单独配置的快捷键直接打开可输入的常驻搜索，不依赖 Alt 钩子。
     pub fn switch_search(&mut self) {
@@ -485,8 +631,9 @@ impl App {
         }
         self.present_switcher(Box::new(Session { id, model, ..Default::default() }));
     }
-    fn present_switcher(&mut self, s: Box<Session>) {
+    fn present_switcher(&mut self, mut s: Box<Session>) {
         let id = s.id;
+        s.room = s.model.cards.len();
         let to = self.mouse_view();
         crate::winkey::renew();
         claim_foreground();
@@ -512,6 +659,7 @@ impl App {
             } else {
                 end(id);
             }
+            a.switch_shoot();
         });
     }
     fn switch_commit(&mut self) {
@@ -534,14 +682,12 @@ impl App {
     }
     // 自检只模拟卡片离场，不向任何窗口发送关闭请求。
     #[cfg(feature = "shot")]
-    pub fn switch_dust_preview(&mut self) -> usize {
-        if !self.cfg.switch_dust {
-            return 0;
-        }
+    pub fn switch_dust_preview(&mut self, most: usize) -> usize {
         let grid = self.switch_grid();
+        let leave = Leave { g: &self.g, icons: &self.icons, fx: self.cfg.switch_fx, secs: self.cfg.switch_secs, pics: self.switch_view() == 0 };
         let Some(Popup { kind: Kind::Switcher(s), .. }) = &mut self.pop else { return 0 };
-        for (id, q) in grid.positions(s).into_iter().take(dust::LIMIT) {
-            s.depart(&self.g, id, q);
+        for (id, q) in grid.positions(s).into_iter().take(dust::LIMIT.min(most)) {
+            s.depart(&leave, id, q);
         }
         let n = s.departures.len();
         self.switch_redraw();
@@ -563,16 +709,28 @@ impl App {
             s.include(s.shifts[i].1.bounds);
         }
         s.shifts.retain(|(_, m)| m.progress() < 1.);
-        let mut restore = false;
+        let (mut restore, mut gone) = (false, false);
         for i in (0..s.departures.len()).rev() {
             let d = &s.departures[i];
-            let (rect, done) = (d.rect, d.start.elapsed().as_secs_f32() >= dust::END);
-            s.include(rect.inset(-2.));
+            let (rect, done) = (d.rect, d.progress() >= 1.);
+            s.include(rect.inset(-dust::REACH));
             if done {
                 let id = s.departures.swap_remove(i).id;
-                restore |= s.model.cards.iter().any(|c| (c.hwnd, c.pid) == id);
+                match s.model.cards.iter().find(|c| (c.hwnd, c.pid) == id) {
+                    Some(c) if valid(c) => restore = true,
+                    Some(_) => gone = true,
+                    None => {}
+                }
             }
         }
+        if gone {
+            self.switch_sync(true);
+            // 关掉的是最后一扇时面板已经收起
+            if !self.switch_open() {
+                return;
+            }
+        }
+        let s = self.session().unwrap();
         if s.model.cards.is_empty() && s.departures.is_empty() {
             return self.close_pop_ex(false);
         }
@@ -611,6 +769,7 @@ impl App {
         let grid = self.switch_grid();
         let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+        let nums = self.cfg.switch_nums;
         let session = self.session().unwrap();
         let m = &mut session.model;
         if matches!(key, NEXT | PREV | SAME | SAME_BACK) {
@@ -664,7 +823,7 @@ impl App {
             }
             _ if key & ALT_NUMBER != 0 && (49..=57).contains(&(key & !ALT_NUMBER)) => {
                 let i = ((key & !ALT_NUMBER) - 49) as usize;
-                if i < m.visible.len() {
+                if nums && i < m.visible.len() {
                     m.index = i;
                     return self.switch_commit();
                 }
@@ -696,7 +855,7 @@ impl App {
                 let bounds = R::new(x, y, (from.x - b.x).abs() + b.w, (from.y - b.y).abs() + b.h).inset(-22.);
                 session.include(bounds);
                 if crate::fade::on() && (from.y - b.y).abs() < 1. && (from.x - b.x).abs() < b.w * 1.8 {
-                    session.motion = Some(Motion { from, to: b, bounds, start: Instant::now() });
+                    session.motion = Some(Motion { from, to: b, bounds, start: Instant::now(), secs: 0.16 });
                 }
                 self.pop.as_mut().unwrap().switch_hover_damage();
             }
@@ -725,6 +884,7 @@ impl App {
         self.switch_redraw();
     }
     pub fn switch_click(&mut self, hit: Option<Act>) {
+        let leave = Leave { g: &self.g, icons: &self.icons, fx: self.cfg.switch_fx, secs: self.cfg.switch_secs, pics: self.switch_view() == 0 };
         let Some(Popup { kind: Kind::Switcher(s), hits, .. }) = &mut self.pop else { return };
         let m = &mut s.model;
         match hit {
@@ -767,11 +927,9 @@ impl App {
                     tasks::minimize(h);
                 } else {
                     tasks::close(h);
-                    if self.cfg.switch_dust {
-                        if let Some(&(rect, _)) = hits.iter().find(|(_, a)| matches!(a,Act::Activate(v) if *v==h)) {
-                            s.depart(&self.g, id, rect);
-                            s.skip_closing(1);
-                        }
+                    if let Some(&(rect, _)) = hits.iter().find(|(_, a)| matches!(a,Act::Activate(v) if *v==h)) {
+                        s.depart(&leave, id, rect);
+                        s.skip_closing(1);
                     }
                 }
                 self.timer(crate::app::T_REFRESH, 100);

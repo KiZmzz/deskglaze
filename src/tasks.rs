@@ -1373,7 +1373,10 @@ pub fn shoot(h: isize) {
             if unsafe { IsIconic(w) }.as_bool() || crate::fx::is_faded(w) { continue; }
             if let Some(s) = snapshot(h) {
                 let mut g = SHOTS.lock().unwrap();
-                if shots_enabled() { g.get_or_insert_with(HashMap::new).insert(h, s); }
+                if !shots_enabled() { continue; }
+                g.get_or_insert_with(HashMap::new).insert(h, s);
+                drop(g);
+                crate::switcher::shot_ready(h);
             }
         });
         tx

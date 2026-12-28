@@ -43,13 +43,115 @@ impl Grid {
     }
 }
 
-fn draw_dust(g: &Gfx, s: &Session) {
-    for d in &s.departures {
-        let q = d.rect;
-        if g.out(q, 1.) {
+pub(super) fn tile(q: R) -> R {
+    R::new(q.x + 8., q.y + 8., q.w - 16., q.h - 38.)
+}
+/// 画面按原比例放进卡片；没有画面时占满
+pub(super) fn picture(tile: R, pic: Option<&ID2D1Bitmap>) -> R {
+    let r = tile.inset(5.);
+    let Some(z) = pic.map(|b| unsafe { b.GetSize() }).filter(|z| z.width > 0. && z.height > 0.) else { return r };
+    let k = (r.w / z.width).min(r.h / z.height);
+    let (w, h) = (z.width * k, z.height * k);
+    R::new(r.x + (r.w - w) / 2., r.y + (r.h - h) / 2., w, h)
+}
+fn center_icon(r: R) -> R {
+    let n = 40_f32.min(r.h - 24.);
+    R::new(r.x + (r.w - n) / 2., r.y + (r.h - n) / 2., n, n)
+}
+/// 抓不到画面的窗口：画一个示意的窗口轮廓，不留空白
+fn sketch(g: &Gfx, r: R, a: f32) {
+    let ink = |k: f32| C { a: k * a, ..g.fg() };
+    g.fill(r, 8., ink(0.07));
+    g.fill(R::new(r.x, r.y, r.w, 15.), 8., ink(0.10));
+    for i in 0..3 {
+        g.circle(r.x + 10. + i as f32 * 8., r.y + 7.5, 2., ink(0.28));
+    }
+    for (i, w) in [0.52, 0.68, 0.44].into_iter().enumerate() {
+        g.fill(R::new(r.x + 10., r.y + 26. + i as f32 * 13., (r.w - 20.) * w, 5.), 2.5, ink(0.09));
+    }
+}
+fn badge(g: &Gfx, icon: &ID2D1Bitmap, tile: R, op: f32) {
+    let n = 32_f32.min(tile.h * 0.32);
+    g.image(icon, R::new(tile.x + tile.w - n + 3., tile.y + tile.h - n + 3., n, n), op);
+}
+
+fn draw_shatter(g: &Gfx, d: &Departure, with_badge: bool) {
+    let t = d.progress();
+    let tile = tile(d.rect);
+    let q = picture(tile, d.pic.as_ref());
+    // 底框和标题先退场，留下画面自己散开
+    let fade = (1. - t / 0.45).clamp(0., 1.);
+    if fade > 0. {
+        let ink = |a: f32| C { a: a * fade, ..g.fg() };
+        g.fill(tile, 11., ink(if g.lit() { 0.065 } else { 0.055 }));
+        g.stroke(tile, 11., ink(if g.lit() { 0.12 } else { 0.06 }), 0.6);
+        let caption = R::new(d.rect.x + 4., tile.y + tile.h + 2., d.rect.w - 8., 24.);
+        g.text(&d.title, caption, 12., false, Al::C, ink(0.76));
+    }
+    let edge = d.shatter.intact(q.w, t);
+    if edge < q.w {
+        g.clip(Some(R::new(q.x + edge, q.y, q.w - edge, q.h)));
+        match &d.pic {
+            Some(b) => g.image_round(b, q, 8.),
+            None => {
+                sketch(g, q, 1.);
+                if let Some(ic) = &d.icon {
+                    g.image(ic, center_icon(q), 1.);
+                }
+            }
+        }
+        g.clip(None);
+    }
+    let cell = d.shatter.cell;
+    let spot = center_icon(R::new(0., 0., q.w, q.h));
+    let size = |b: &ID2D1Bitmap| unsafe { b.GetSize() };
+    let (pic, icon) = (d.pic.as_ref().map(|b| (b, size(b))), d.icon.as_ref().map(|b| (b, size(b))));
+    for (i, s) in d.shatter.shards.iter().enumerate() {
+        if s.x >= edge - 0.01 {
             continue;
         }
-        let age = d.start.elapsed().as_secs_f32();
+        let Some((dx, dy, k, a)) = s.sample(t).filter(|v| v.3 > 0.04) else { continue };
+        // 还没动的格子多画一点边，相邻格子之间不露缝
+        let still = k >= 1.;
+        let lap = if still { 0.6 } else { 0. };
+        let (w, h) = ((cell + lap).min(q.w - s.x), (cell + lap).min(q.h - s.y));
+        let (cx, cy) = (s.x + w / 2., s.y + h / 2.);
+        // 圆角外的格子没有画面
+        let (ox, oy) = ((8. - cx.min(q.w - cx)).max(0.), (8. - cy.min(q.h - cy)).max(0.));
+        if ox * ox + oy * oy > 64. {
+            continue;
+        }
+        let r = R::new(q.x + cx + dx - w * k / 2., q.y + cy + dy - h * k / 2., w * k, h * k);
+        if let Some((b, z)) = pic {
+            let (kx, ky) = (z.width / q.w, z.height / q.h);
+            g.image_cut(b, r, R::new(s.x * kx, s.y * ky, w * kx, h * ky), a, still);
+        } else if let Some((b, z)) = icon.filter(|_| spot.has(cx, cy)) {
+            let (kx, ky) = (z.width / spot.w, z.height / spot.h);
+            g.image_cut(b, r, R::new((s.x - spot.x) * kx, (s.y - spot.y) * ky, w * kx, h * ky), a, still);
+        } else {
+            g.fill(r, 0., C { a: 0.16 * a, ..g.fg() });
+        }
+        // 浅色窗口落在浅色面板上时，给飞起的碎片留一点暗边，否则看不清
+        if i % 3 == 0 && k < 0.97 && !g.lit() && pic.is_some() {
+            g.fill(r, 0., rgba(0, 0.16 * a));
+        }
+    }
+    if let Some(ic) = d.icon.as_ref().filter(|_| with_badge && d.pic.is_some()) {
+        badge(g, ic, tile, (1. - (t - 0.35) / 0.35).clamp(0., 1.));
+    }
+}
+
+fn draw_dust(g: &Gfx, s: &Session, with_badge: bool) {
+    for d in &s.departures {
+        let q = d.rect;
+        if g.out(q, dust::REACH) {
+            continue;
+        }
+        if d.grains.is_empty() {
+            draw_shatter(g, d, with_badge);
+            continue;
+        }
+        let age = d.progress() * dust::END;
         for grain in d.grains.iter() {
             let Some((x, y, size, a)) = grain.sample(age) else { continue };
             let radius = size / 2.;
@@ -92,19 +194,33 @@ fn halo(g: &Gfx, r: R) {
         g.stroke(q, 15., edge, 1.8);
     }
 }
+fn fit(sw: f32, sh: f32, card: f32, max: usize, groups: bool, room: usize) -> Grid {
+    let wide = (sw - 80.).min(1680.).max(220.);
+    let tall = (sh - 80.).max(250.);
+    let cols = (((wide - 42.) / card) as usize).clamp(1, max.max(1)).min(room.max(3));
+    let cw = card.min((wide - 42.) / cols as f32);
+    let width = 42. + cw * cols as f32;
+    let dock = if groups && tall >= 300. { 60. } else { 0. };
+    let ch = (128. * cw / 256.).clamp(96., 190.) + 52.;
+    let available = tall - dock - 104.;
+    // 多到放不下时最多四行，其余翻页。
+    let rows = ((available / ch) as usize).clamp(1, 4).min(room.div_ceil(cols).max(1));
+    let ch = ch.min(available);
+    Grid { cols, rows, width, height: dock + 104. + ch * rows as f32, cw, ch, dock }
+}
+
 impl App {
     pub(super) fn switch_grid(&self) -> Grid {
+        let room = match self.pop.as_ref().map(|p| &p.kind) {
+            Some(Kind::Switcher(s)) => s.room,
+            _ => 0,
+        };
+        self.switch_grid_for(room)
+    }
+    // 外框按打开时的窗口数收紧，窗口少时不留大片空白。
+    fn switch_grid_for(&self, room: usize) -> Grid {
         let (l, t, r, b) = self.apps_bounds();
-        let width = (r - l - 100.).clamp(324., 1124.).min((r - l - 16.).max(220.));
-        let height = (b - t - 100.).clamp(250., 644.);
-        let dock = if self.cfg.switch_groups && height >= 300. { 60. } else { 0. };
-        let cols = (((width - 28.) / (self.cfg.switch_width * 0.84 + 12.)).floor() as usize)
-            .clamp(1, self.cfg.switch_cols.round() as usize);
-        let cw = (width - 42.) / cols as f32;
-        let ch = (124. * self.cfg.switch_width / 256.).clamp(102., 156.) + 52.;
-        let available = height - dock - 100.;
-        let rows = ((available / ch).floor() as usize).max(1);
-        Grid { cols, rows, width, height, cw, ch: ch.min(available), dock }
+        fit(r - l, b - t, self.cfg.switch_width, self.cfg.switch_cols.round() as usize, self.cfg.switch_groups, room)
     }
 
     pub fn switch_draw(
@@ -115,7 +231,8 @@ impl App {
         hits: &mut Vec<(R, Act)>,
         thumbs: &mut Vec<(isize, R, bool)>,
     ) -> (f32, f32, f32) {
-        let grid = self.switch_grid();
+        let grid = self.switch_grid_for(s.room);
+        let view = self.switch_view();
         let (w, h) = (grid.width, grid.height);
         if g.dry.get() {
             return (w, h, 0.);
@@ -192,6 +309,7 @@ impl App {
             g.text(if m.pinned { "↩" } else { "Alt+Tab" }, key, 11., true, Al::C, g.fg());
             g.text(t!("switch.go"), R::new(key.x + key.w + 4., key.y, 42., 20.), 11., false, Al::L, g.fg2());
         }
+        let nums = self.cfg.switch_nums;
         let start = m.index / grid.size() * grid.size();
         let page = &m.visible[start..(start + grid.size()).min(m.visible.len())];
         let icon = |c: &Card, q: R| {
@@ -225,7 +343,7 @@ impl App {
             let slot = grid.card_rect(s, i, c.hwnd);
             let (active, hover) = (start + i == m.index, slot.has(mx, my));
             hits.push((slot, Act::Activate(c.hwnd)));
-            let q = if crate::fade::on() && !self.cfg.switch_live {
+            let q = if crate::fade::on() && view != 1 {
                 magnify(
                     slot,
                     if active {
@@ -239,9 +357,13 @@ impl App {
             } else {
                 slot
             };
-            let tile = R::new(q.x + 8., q.y + 8., q.w - 16., q.h - 38.);
-            if self.cfg.switch_live {
-                thumbs.push((c.hwnd, R::new(tile.x + 4., tile.y + 30., tile.w - 8., tile.h - 34.), c.minimized));
+            let tile = tile(q);
+            let shot = if view == 0 { s.pic(g, c.hwnd) } else { None };
+            // 还没抓到画面时先由系统缩略图顶上，画面到了再换
+            let live = view == 1 || view == 0 && shot.is_none() && !c.minimized && !s.shifts.iter().any(|(h, _)| *h == c.hwnd);
+            if live {
+                let r = crate::switcher::panel::tile(slot).inset(5.);
+                thumbs.push((c.hwnd, if view == 1 { R::new(r.x, r.y + 25., r.w, r.h - 25.) } else { r }, c.minimized));
             }
             if !hover && !active && g.out(q, 2.) {
                 continue;
@@ -259,11 +381,27 @@ impl App {
                 0.06
             };
             g.stroke(tile, 11., ink(if g.lit() { opacity * 2. } else { opacity }), if active { 1. } else { 0.6 });
-            let sz = (if self.cfg.switch_live { 38.0_f32 } else { 40. * q.w / slot.w }).min(tile.h - 24.);
-            let mid = tile.x + tile.w / 2.;
-            let iy = tile.y + (tile.h - sz - 24.) / 2.;
-            icon(c, R::new(mid - sz / 2., iy, sz, sz));
-            g.text(&c.app, R::new(tile.x + 6., iy + sz + 7., tile.w - 12., 17.), 11.5, false, Al::C, ink(0.70));
+            if view == 2 {
+                let sz = (40. * q.w / slot.w).min(tile.h - 24.);
+                let mid = tile.x + tile.w / 2.;
+                let iy = tile.y + (tile.h - sz - 24.) / 2.;
+                icon(c, R::new(mid - sz / 2., iy, sz, sz));
+                g.text(&c.app, R::new(tile.x + 6., iy + sz + 7., tile.w - 12., 17.), 11.5, false, Al::C, ink(0.70));
+            } else {
+                let r = picture(tile, shot.as_ref());
+                if let Some(b) = &shot {
+                    g.image_round(b, r, 8.);
+                    g.stroke(r.inset(0.4), 8., ink(if g.lit() { 0.16 } else { 0.10 }), 0.8);
+                    if self.cfg.switch_badge {
+                        if let Some(ic) = self.icons.get(&c.key, &c.exe, c.hwnd, 64) {
+                            badge(g, &ic, tile, 1.);
+                        }
+                    }
+                } else {
+                    sketch(g, r, 1.);
+                    icon(c, center_icon(r));
+                }
+            }
             let caption = R::new(q.x + 4., tile.y + tile.h + 2., q.w - 8., 24.);
             g.text(
                 m.caption(idx),
@@ -273,13 +411,13 @@ impl App {
                 Al::C,
                 ink(if active { 0.96 } else { 0.76 }),
             );
-            if start + i < 9 {
+            if nums && start + i < 9 {
                 let badge = R::new(tile.x + tile.w - 31., tile.y + 7., 24., 18.);
                 g.fill(badge, 9., if g.lit() { rgba(0, 0.45) } else { rgba(0xffffff, 0.84) });
                 g.text(&(start + i + 1).to_string(), badge, 10.5, true, Al::C, g.fg());
             }
             if c.minimized {
-                let badge = R::new(tile.x + tile.w - if start + i < 9 { 57. } else { 29. }, tile.y + 7., 22., 18.);
+                let badge = R::new(tile.x + tile.w - if nums && start + i < 9 { 57. } else { 29. }, tile.y + 7., 22., 18.);
                 g.fill(badge, 9., rgba(0, 0.55));
                 g.glyph(0xE738, badge, 10., rgba(0xffffff, 1.));
             }
@@ -292,7 +430,7 @@ impl App {
                     if j == 1 && c.minimized {
                         continue;
                     }
-                    let btn = R::new(tile.x + 5. + j as f32 * 28., tile.y + 4., 24., 24.);
+                    let btn = R::new(tile.x - 6. + j as f32 * 25., tile.y - 8., 24., 24.);
                     g.circle(btn.x + 12., btn.y + 13., 10., rgba(0, 0.09));
                     g.circle(btn.x + 12., btn.y + 12., if btn.has(mx, my) { 10.5 } else { 9.5 }, rgba(col, 1.));
                     g.glyph(glyph, btn, 9., if j == 0 { rgba(0xffffff, 1.) } else { rgba(0, 0.7) });
@@ -300,14 +438,14 @@ impl App {
                 }
             }
         }
-        draw_dust(g, s);
+        draw_dust(g, s, self.cfg.switch_badge);
         let footer = R::new(M + 21., M + stage.h - 34., w - 42., 24.);
         let count = t!("switch.count", m.visible.len());
         let pages = m.visible.len().div_ceil(grid.size());
         let label = if pages > 1 { format!("{count}   ·   {} / {pages}", 1 + start / grid.size()) } else { count };
         g.glyph(0xE7C4, R::new(footer.x, footer.y, 14., 24.), 11., g.fg2());
         g.text(&label, R::new(footer.x + 19., footer.y, footer.w - 19., 24.), 11., false, Al::L, g.fg2());
-        if w > 470. {
+        if w > 470. && self.cfg.switch_tips {
             g.text(t!("switch.hint"), footer, 11., false, Al::R, g.fg2());
         }
         if grid.dock > 0. {
@@ -363,5 +501,27 @@ impl App {
             }
         }
         (w, h, 0.)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn panel_hugs_its_windows() {
+        let two = fit(1920., 1000., 256., 5, true, 2);
+        let ten = fit(1920., 1000., 256., 5, true, 10);
+        assert_eq!((two.cols, two.rows, ten.cols, ten.rows), (3, 1, 5, 2));
+        assert!(two.width < ten.width && two.height < ten.height);
+        for (w, h) in [(800., 560.), (1280., 680.), (1920., 1000.), (3840., 2100.)] {
+            for card in [180., 256., 360.] {
+                for room in [0, 1, 5, 9, 60] {
+                    let g = fit(w, h, card, 8, true, room);
+                    assert!(g.width <= w && g.height <= h && g.cols * g.rows >= 1);
+                    let last = g.slot(g.size() - 1);
+                    assert!(last.x + last.w <= M + g.width && last.y + last.h <= M + g.height - g.dock - 30.);
+                }
+            }
+        }
     }
 }

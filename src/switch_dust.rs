@@ -40,14 +40,7 @@ pub fn field(w: f32, h: f32, seed: u64) -> Vec<Grain> {
     if w <= 8. || h <= 8. {
         return vec![];
     }
-    let mut state = seed | 1;
-    let mut unit = || {
-        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((z ^ (z >> 31)) >> 40) as f32 / 16777216.
-    };
+    let mut unit = random(seed);
     let n = ((w * h / 70.) as usize).clamp(90, 340);
     (0..n)
         .map(|_| {
@@ -75,6 +68,77 @@ pub fn field(w: f32, h: f32, seed: u64) -> Vec<Grain> {
         .collect()
 }
 
+/// 画面碎片。时间按整段动画归一到 0..1，从左往右依次碎开。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shard {
+    pub x: f32,
+    pub y: f32,
+    dx: f32,
+    dy: f32,
+    delay: f32,
+    life: f32,
+}
+/// 碎片最远飘出卡片的距离，重绘范围按它留边
+pub const REACH: f32 = 34.;
+const SWEEP: f32 = 0.56;
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shatter {
+    pub cell: f32,
+    pub shards: Vec<Shard>,
+}
+impl Shatter {
+    pub fn new(w: f32, h: f32, budget: usize, seed: u64) -> Self {
+        if w <= 8. || h <= 8. {
+            return Self { cell: 1., shards: vec![] };
+        }
+        let cell = (w * h / budget as f32).sqrt().max(3.5);
+        let (cols, rows) = ((w / cell).ceil() as usize, (h / cell).ceil() as usize);
+        let mut unit = random(seed);
+        let shards = (0..cols * rows)
+            .map(|i| {
+                let (x, y) = ((i % cols) as f32 * cell, (i / cols) as f32 * cell);
+                // 相邻几行用同一股气流，散开时像被风带走，而不是各自乱跳
+                let wind = (y * 0.07 + x * 0.025).sin();
+                let life = 0.24 + 0.10 * unit();
+                Shard {
+                    x,
+                    y,
+                    dx: 8. + 22. * unit(),
+                    dy: wind * 9. - 14. * unit() + 4.,
+                    delay: (SWEEP * x / w + 0.10 * unit()).min(1. - life),
+                    life,
+                }
+            })
+            .collect();
+        Self { cell, shards }
+    }
+    /// 这个横坐标右边的画面还完全没碎，可以整块画
+    pub fn intact(&self, w: f32, t: f32) -> f32 {
+        ((t.max(0.) / SWEEP * w / self.cell).ceil() * self.cell).min(w)
+    }
+}
+impl Shard {
+    /// (位移 x, 位移 y, 缩放, 透明度)
+    pub fn sample(&self, t: f32) -> Option<(f32, f32, f32, f32)> {
+        let p = ((t - self.delay) / self.life).max(0.);
+        if p >= 1. {
+            return None;
+        }
+        let k = p * p * (3. - 2. * p);
+        Some((self.dx * k, self.dy * k, 1. - 0.62 * k, 1. - p * p))
+    }
+}
+fn random(seed: u64) -> impl FnMut() -> f32 {
+    let mut state = seed | 1;
+    move || {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) >> 40) as f32 / 16777216.
+    }
+}
+
 // 预乘 BGRA。32×32 径向渐变只上传一次，所有卡片共享。
 pub fn texture(rgb: [u8; 3]) -> [u8; 4096] {
     let mut px = [0; 4096];
@@ -98,6 +162,30 @@ pub fn texture(rgb: [u8; 3]) -> [u8; 4096] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shatter_sweeps_and_ends_inside_reach() {
+        let (w, h) = (216., 122.);
+        let s = Shatter::new(w, h, 800, 9);
+        assert_eq!(s, Shatter::new(w, h, 800, 9));
+        assert!((700..=1000).contains(&s.shards.len()));
+        assert!(Shatter::new(4., 90., 800, 1).shards.is_empty());
+        for n in 0..=100 {
+            let t = n as f32 / 100.;
+            let edge = s.intact(w, t);
+            for q in &s.shards {
+                // 整块画的那一侧不能有已经动起来的碎片，否则会画两遍
+                if q.x >= edge - 0.01 && edge < w {
+                    assert_eq!(q.sample(t), Some((0., 0., 1., 1.)));
+                }
+                if let Some((dx, dy, k, a)) = q.sample(t) {
+                    assert!(dx.abs() <= REACH && dy.abs() <= REACH && k > 0.3 && (0.0..=1.).contains(&a));
+                }
+            }
+        }
+        assert!(s.shards.iter().all(|q| q.sample(1.001).is_none()));
+        // 1 秒的动画过半时左边已散、右边还在，看得出过程
+        assert!(s.shards.iter().filter(|q| q.sample(0.5).is_some()).count() * 3 > s.shards.len());
+    }
     #[test]
     fn density() {
         assert!(field(0., 80., 1).is_empty());

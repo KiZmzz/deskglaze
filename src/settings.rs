@@ -1717,19 +1717,36 @@ impl App {
     }
 
     fn tab_switcher(&self, r: &mut Rows) {
+        let ms = |v: f32| format!("{v:.0} ms");
         r.head(t!("switch.title"));
         r.switch(t!("switch.on"), t!("switch.on.sub"), self.cfg.switcher, Act::Toggle("switcher"));
         if self.cfg.switcher && !crate::winkey::installed() && !cfg!(feature = "shot") { r.note(t!("switch.failed")); }
         r.flip(t!("switch.same"), "switch_same");
-        r.flip(t!("switch.here"), "switch_here");
         r.flip(t!("switch.full"), "switch_full");
+        r.head(t!("switch.behave"));
+        r.slide(t!("switch.wait"), "switch_wait", ms);
+        r.flip(t!("switch.hold"), "switch_hold");
+        r.flip(t!("switch.nums"), "switch_nums");
+        r.head(t!("switch.filter"));
+        r.flip(t!("switch.here"), "switch_here");
+        r.flip(t!("switch.mon"), "switch_mon");
+        r.flip(t!("switch.min"), "switch_min");
         r.head(t!("switch.layout"));
-        r.flip(t!("switch.live"), "switch_live");
+        r.pick(t!("switch.view"), "switch_view", &[t!("switch.view.shot"), t!("switch.view.live"), t!("switch.view.icon")]);
+        if self.cfg.switch_view == 0 && !self.cfg.previews { r.note(t!("switch.view.off")); }
         r.slide(t!("switch.width"), "switch_width", px);
         r.slide(t!("switch.cols"), "switch_cols", px);
+        r.flip(t!("switch.badge"), "switch_badge");
         r.flip(t!("switch.groups"), "switch_groups");
+        r.flip(t!("switch.tips"), "switch_tips");
         r.flip(t!("switch.hover"), "switch_hover");
-        r.flip(t!("switch.dust"), "switch_dust");
+        if self.cfg.switch_hover { r.slide(t!("switch.peek"), "switch_peek", ms); }
+        r.head(t!("switch.close"));
+        r.pick(t!("switch.fx"), "switch_fx", &[t!("switch.fx.shatter"), t!("switch.fx.dust"), t!("set.none")]);
+        if self.cfg.switch_fx < 2 {
+            r.slide(t!("switch.secs"), "switch_secs", |v| format!("{v:.1} s"));
+            if !crate::fade::on() { r.note(t!("switch.fx.off")); }
+        }
         r.head(t!("set.hotkeys"));
         self.hotkey_row(r,t!("switch.shortcut"),":switcher");
         r.note(t!("switch.keys"));

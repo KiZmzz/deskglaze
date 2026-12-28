@@ -1712,7 +1712,7 @@ impl App {
         if matches!(p.kind, Kind::Switcher(_)) {
             p.glance = None;
             self.untimer(T_GLANCE);
-            if want != 0 { self.timer(T_GLANCE, 300); }
+            if want != 0 { self.timer(T_GLANCE, self.cfg.switch_peek as u32); }
             return;
         }
         let live = p.glance.is_some();

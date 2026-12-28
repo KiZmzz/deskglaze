@@ -320,6 +320,12 @@ impl Gfx {
         if self.dry.get() { return; }
         unsafe { self.rt.DrawBitmap(b, Some(&r.d2()), op, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None) }
     }
+    /// 只画图片里 src 这一块，src 用图片自己的像素坐标。smooth 为假时取最近的像素，几个点大的碎片看不出差别，快得多
+    pub fn image_cut(&self, b: &ID2D1Bitmap, r: R, src: R, op: f32, smooth: bool) {
+        if self.dry.get() { return; }
+        let mode = if smooth { D2D1_BITMAP_INTERPOLATION_MODE_LINEAR } else { D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR };
+        unsafe { self.rt.DrawBitmap(b, Some(&r.d2()), op, mode, Some(&src.d2())) }
+    }
     /// 动作图里的一格画进 r。b 是补成正方形的整张图，按格子的长宽比算出图真正占的那一块；deg 为绕中心顺时针角度
     pub fn sprite(&self, b: &ID2D1Bitmap, r: R, (cols, rows, n): (u32, u32, u32), flip: bool, deg: f32) {
         if self.dry.get() || r.w <= 0.0 || r.h <= 0.0 { return; }
