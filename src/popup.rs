@@ -2032,7 +2032,8 @@ impl App {
         match a {
             Act::Vol => {
                 if let Some(x) = &self.audio { x.set(v); }
-                self.st.vol = Some((v, false));
+                // 没有声音设备时不编造音量
+                if self.st.vol.is_some() { self.st.vol = Some((v, false)); }
             }
             Act::Bright => {
                 sys::set_brightness(v);
