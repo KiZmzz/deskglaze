@@ -99,6 +99,29 @@ pub fn dismiss(id: usize, hwnd: HWND) {
     let _ = PANEL.compare_exchange(hwnd.0 as isize, 0, SeqCst, SeqCst);
 }
 
+/// 按住不放时每一步至少隔这么久，让选框停稳再走下一格
+const STEP: usize = 240;
+#[derive(Clone, Copy, Default)]
+struct Pace {
+    vk: u16,
+    down: usize,
+    step: usize,
+}
+impl Pace {
+    /// 这次按下要不要走一步。远程控制会把长按拆成很密的一按一松，间隔短到手按不出来的也算长按
+    fn step(&mut self, vk: u16, held: bool, now: usize) -> bool {
+        let same = self.vk == vk;
+        let held = same && (held || now.wrapping_sub(self.down) < 60);
+        (self.vk, self.down) = (vk, now);
+        if held && now.wrapping_sub(self.step) < STEP {
+            return false;
+        }
+        self.step = now;
+        true
+    }
+}
+thread_local! { static PACE: std::cell::Cell<Pace> = const { std::cell::Cell::new(Pace { vk: 0, down: 0, step: 0 }) }; }
+
 // 配对吞掉已接管键的抬起，即使 Alt 先松开。绝不吞 Alt 自身的抬起。
 thread_local! { static EAT: std::cell::Cell<[u64;4]> = const { std::cell::Cell::new([0;4]) }; }
 pub unsafe fn keyboard(ui: isize, k: &KBDLLHOOKSTRUCT, vk: VIRTUAL_KEY, down: bool) -> bool {
@@ -172,6 +195,17 @@ pub unsafe fn keyboard(ui: isize, k: &KBDLLHOOKSTRUCT, vk: VIRTUAL_KEY, down: bo
         }
         return false;
     };
+    if matches!(vk, VK_TAB | VK_OEM_3 | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) {
+        let mut pace = PACE.get();
+        let go = pace.step(vk.0, EAT.get()[slot] & bit != 0, tick());
+        PACE.set(pace);
+        if !go && id != 0 {
+            let mut keys = EAT.get();
+            keys[slot] |= bit;
+            EAT.set(keys);
+            return true;
+        }
+    }
     if id == 0 {
         key |= FIRST;
         id = SERIAL.fetch_add(1, SeqCst);
@@ -516,7 +550,7 @@ impl App {
         }
         let mut cards = self.switch_cards();
         let grid = self.switch_grid();
-        let slide = self.switch_view() != 1 && crate::fade::on();
+        let slide = crate::fade::on();
         let s = self.session().unwrap();
         cards.retain(valid);
         // 还在碎的卡片先占着原位，散完再让别的卡片补过来
@@ -578,18 +612,28 @@ impl App {
             if s.id != id {
                 if first && s.model.pinned && matches!(key, NEXT | PREV | SAME | SAME_BACK) {
                     s.id = id;
+                    // 没在搜索时重新按 Alt+Tab，松开照常切换
+                    if s.model.query.is_empty() {
+                        s.model.pinned = false;
+                        a.switch_redraw();
+                    }
                 } else {
                     return false;
                 }
             }
             if key == RELEASE {
+                let Some(s) = a.session().filter(|s| !s.model.pinned) else { return true };
                 if !hold {
-                    if !s.model.pinned {
-                        s.model.pinned = true;
-                        a.switch_redraw();
+                    s.model.pinned = true;
+                    a.switch_redraw();
+                } else {
+                    if s.model.release().is_some() {
+                        a.switch_commit();
                     }
-                } else if s.model.release().is_some() {
-                    a.switch_commit();
+                    // 没有可切换的窗口时也要收起
+                    if a.switch_open() {
+                        a.close_pop();
+                    }
                 }
             } else {
                 a.switch_key(key);
@@ -953,7 +997,7 @@ impl App {
         self.switch_redraw();
     }
     pub fn switch_click(&mut self, hit: Option<Act>) {
-        let leave = Leave { g: &self.g, icons: &self.icons, fx: self.cfg.switch_fx, secs: self.cfg.switch_secs, pics: self.switch_view() == 0 };
+        let leave = Leave { g: &self.g, icons: &self.icons, fx: self.cfg.switch_fx, secs: self.cfg.switch_secs, pics: self.switch_view() != 2 && self.cfg.previews };
         let Some(Popup { kind: Kind::Switcher(s), hits, .. }) = &mut self.pop else { return };
         let m = &mut s.model;
         match hit {
@@ -991,9 +1035,12 @@ impl App {
                 if s.departures.iter().any(|d| d.id == id) {
                     return;
                 }
-                m.pinned = true;
                 if matches!(hit, Some(Act::Min(_))) {
                     tasks::minimize(h);
+                    // 否则松开 Alt 又把它还原了
+                    if m.selected().is_some_and(|c| c.hwnd == h) {
+                        m.step(1);
+                    }
                 } else {
                     tasks::close(h);
                     if let Some(&(rect, _)) = hits.iter().find(|(_, a)| matches!(a,Act::Activate(v) if *v==h)) {
@@ -1005,7 +1052,6 @@ impl App {
             }
             Some(Act::Tab(offset)) => {
                 s.group_start = offset;
-                m.pinned = true;
             }
             Some(Act::AppsFocus) => m.pinned = true,
             Some(Act::AppsClear) => {
@@ -1016,7 +1062,6 @@ impl App {
             }
             Some(Act::App(key)) => {
                 s.shifts.clear();
-                m.pinned = true;
                 m.filter = if m.filter.as_ref() == Some(&key) || key.is_empty() { None } else { Some(key) };
                 m.find();
             }
@@ -1029,6 +1074,20 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn holding_tab_steps_at_a_readable_pace() {
+        // 真实长按只有按下；远程控制可能每次都带松开
+        for held in [true, false] {
+            let mut p = Pace::default();
+            assert!(p.step(9, false, 1000));
+            let steps = (1..=60).filter(|i| p.step(9, held, 1400 + i * 33)).count();
+            assert!((7..=9).contains(&steps), "{steps}");
+        }
+        // 手动连按一次不丢
+        let mut p = Pace::default();
+        assert!((0..8).all(|i| p.step(9, false, 1000 + i * 90)));
+        assert!(p.step(37, false, 1640));
+    }
     #[test]
     fn own_grave_hotkey_wins() {
         let keys = |s: &str| same_keys(&Config::parse(s));

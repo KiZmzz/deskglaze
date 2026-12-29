@@ -1137,10 +1137,13 @@ impl App {
             session.layout.clone_from(&thumbs);
             session.scale = s;
         }
-        p.thumbs.clear();
+        // 切换器的卡片每帧都可能在动，已有的缩略图原地改位置，重新登记会闪
+        let mut old = std::mem::take(&mut p.thumbs);
+        if !matches!(p.kind, Kind::Switcher(_)) { old.clear(); }
         for (src, r, iconic) in thumbs {
             unsafe {
-                let Ok(t) = DwmRegisterThumbnail(p.surf.hwnd, tasks::hw(src)) else { continue };
+                let kept = old.iter().position(|t| t.of(src)).map(|i| old.swap_remove(i).take());
+                let Some(t) = kept.or_else(|| DwmRegisterThumbnail(p.surf.hwnd, tasks::hw(src)).ok()) else { continue };
                 let sz = DwmQueryThumbnailSourceSize(t).unwrap_or_default();
                 if valid_thumb_size(sz.cx, sz.cy, iconic) {
                     let k = (r.w / sz.cx as f32).min(r.h / sz.cy as f32);
@@ -1802,7 +1805,7 @@ impl App {
             if matches!(p.kind, Kind::Switcher(_)) {
                 let hit = p.hit();
                 if let Kind::Switcher(s) = &mut p.kind {
-                    if b == 0 { s.pressed = hit; s.model.pinned = true; }
+                    if b == 0 { s.pressed = hit; }
                 }
                 return;
             }

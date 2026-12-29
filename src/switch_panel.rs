@@ -360,11 +360,13 @@ impl App {
                 continue;
             }
             let slot = grid.card_rect(s, i, c.hwnd);
-            let (active, hover) = (start + i == m.index, slot.has(mx, my));
+            let lit = ring.map_or(0., |r| cover(r, slot));
+            // 选框到了才加粗标题、露出按钮，不抢在前面
+            let (active, hover) = (start + i == m.index && lit >= 0.5, slot.has(mx, my));
             hits.push((slot, Act::Activate(c.hwnd)));
-            let q = if crate::fade::on() && view != 1 {
+            let q = if crate::fade::on() {
                 // 跟着选框一起放大缩小，不等选框到了再跳
-                magnify(slot, ring.map_or(0., |r| 0.032 * cover(r, slot)).max(if hover { 0.012 } else { 0. }))
+                magnify(slot, (0.032 * lit).max(if hover { 0.012 } else { 0. }))
             } else {
                 slot
             };
@@ -373,7 +375,7 @@ impl App {
             // 还没抓到画面时先由系统缩略图顶上，画面到了再换
             let live = view == 1 || view == 0 && shot.is_none() && !c.minimized && !s.shifts.iter().any(|(h, _)| *h == c.hwnd);
             if live {
-                let r = crate::switcher::panel::tile(slot).inset(5.);
+                let r = tile.inset(5.);
                 thumbs.push((c.hwnd, if view == 1 { R::new(r.x, r.y + 25., r.w, r.h - 25.) } else { r }, c.minimized));
             }
             if !hover && !active && g.out(q, 2.) {
@@ -409,15 +411,26 @@ impl App {
                         }
                     }
                 } else {
-                    sketch(g, r, 1.);
+                    // 实时画面会盖在上面，窗口比例不同时不在两侧露出示意图
+                    if view != 1 || c.minimized {
+                        sketch(g, r, 1.);
+                    }
                     icon(c, center_icon(r));
                 }
             }
-            let caption = R::new(q.x + 4., tile.y + tile.h + 2., q.w - 8., 24.);
+            let mut caption = R::new(q.x + 4., tile.y + tile.h + 2., q.w - 8., 24.);
+            let size = if active { 12.5 } else { 12. };
+            // 系统画的实时画面总在最上层，盖得住角标，图标改放到标题前面
+            if view == 1 && self.cfg.switch_badge {
+                let text = g.width(m.caption(idx), size, active).min(caption.w - 22.);
+                let x = caption.x + (caption.w - text - 22.) / 2.;
+                icon(c, R::new(x, caption.y + 4., 16., 16.));
+                caption = R::new(x + 22., caption.y, text + 2., caption.h);
+            }
             g.text(
                 m.caption(idx),
                 caption,
-                if active { 12.5 } else { 12. },
+                size,
                 active,
                 Al::C,
                 ink(if active { 0.96 } else { 0.76 }),
