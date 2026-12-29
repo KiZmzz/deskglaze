@@ -32,19 +32,22 @@ pub fn inventory(ready: bool) {
     READY.store(ready, SeqCst);
 }
 static ENABLED: AtomicBool = AtomicBool::new(false);
-static APP_KEY: AtomicBool = AtomicBool::new(false);
+/// Alt+` 和 Alt+Shift+` 各自是否接管
+static APP_KEYS: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
 static SKIP_FULL: AtomicBool = AtomicBool::new(false);
 static FULL: AtomicBool = AtomicBool::new(false);
 static PANEL: AtomicIsize = AtomicIsize::new(0);
 static SERIAL: AtomicUsize = AtomicUsize::new(1);
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
-/// 用户自己把 Alt+` 或 Alt+Shift+` 设成了别的快捷键，让给它
-fn same_taken(cfg: &Config) -> bool {
-    cfg.hotkeys.iter().any(|h| matches!(crate::sys::parse_hotkey(&h.keys), Some((1 | 5, k)) if k == VK_OEM_3.0 as u32))
+/// [Alt+`, Alt+Shift+`]；用户自己设成了别的快捷键的那个让给它
+fn same_keys(cfg: &Config) -> [bool; 2] {
+    [1, 5].map(|m| cfg.switch_same && !cfg.hotkeys.iter().any(|h| crate::sys::parse_hotkey(&h.keys) == Some((m, VK_OEM_3.0 as u32))))
 }
 pub fn configure(cfg: &Config, shot: bool) {
-    APP_KEY.store(cfg.switch_same && !same_taken(cfg), SeqCst);
+    for (on, v) in APP_KEYS.iter().zip(same_keys(cfg)) {
+        on.store(v, SeqCst);
+    }
     SKIP_FULL.store(cfg.switch_full, SeqCst);
     ENABLED.store(cfg.switcher && !shot, SeqCst);
     if !enabled() {
@@ -156,7 +159,7 @@ pub unsafe fn keyboard(ui: isize, k: &KBDLLHOOKSTRUCT, vk: VIRTUAL_KEY, down: bo
         } else {
             NEXT
         }
-    } else if vk == VK_OEM_3 && APP_KEY.load(SeqCst) {
+    } else if vk == VK_OEM_3 && APP_KEYS[on(VK_SHIFT) as usize].load(SeqCst) {
         if on(VK_SHIFT) {
             SAME_BACK
         } else {
@@ -1028,8 +1031,10 @@ mod tests {
     use super::*;
     #[test]
     fn own_grave_hotkey_wins() {
-        let taken = |s: &str| same_taken(&Config::parse(s));
-        assert!(taken("hotkey=alt+`|:apps") && taken("hotkey=shift+alt+`|:apps"));
-        assert!(!taken("") && !taken("hotkey=ctrl+alt+`|:apps\nhotkey=alt+q|:apps"));
+        let keys = |s: &str| same_keys(&Config::parse(s));
+        assert_eq!(keys("hotkey=ctrl+alt+`|:apps\nhotkey=alt+q|:apps"), [true, true]);
+        assert_eq!(keys("hotkey=alt+`|:apps"), [false, true]);
+        assert_eq!(keys("hotkey=shift+alt+`|:apps"), [true, false]);
+        assert_eq!(keys("switch_same=0"), [false, false]);
     }
 }
