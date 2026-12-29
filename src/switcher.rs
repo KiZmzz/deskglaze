@@ -247,6 +247,8 @@ pub struct Session {
     under: bool,
     /// 滑动中的实时画面已经藏好，可以开始移动
     veil: bool,
+    /// 滑完后再垫几帧，等实时画面盖回来
+    settle: u8,
     /// 刚最小化、列表里又没有别的可选的窗口。松开 Alt 时不把它还原
     tucked: isize,
     /// 决定面板大小的窗口数。只增不减，关闭和筛选时外框不跳
@@ -264,6 +266,8 @@ struct Departure {
     pic: Option<ID2D1Bitmap>,
     icon: Option<ID2D1Bitmap>,
     live: bool,
+    /// 碎裂画面还没显示出来，先留着原来的实时画面
+    fresh: u8,
     grains: Arc<[dust::Grain]>,
     shatter: Arc<dust::Shatter>,
 }
@@ -274,7 +278,7 @@ impl Departure {
 }
 impl Session {
     pub fn animating(&self) -> bool {
-        self.motion.is_some() || !self.departures.is_empty() || !self.shifts.is_empty()
+        self.motion.is_some() || !self.departures.is_empty() || !self.shifts.is_empty() || self.under
     }
     /// 补位动画从现在重新计时
     fn hold_shifts(&mut self) {
@@ -333,7 +337,7 @@ impl Session {
             shatter = dust::Shatter::new(q.w, q.h, (900 / (1 + self.departures.len())).max(260), seed);
         }
         self.departures.push(Departure {
-            id, rect, start: Instant::now(), secs: a.secs, title, pic, icon, live: a.live, grains: grains.into(), shatter: shatter.into(),
+            id, rect, start: Instant::now(), secs: a.secs, title, pic, icon, live: a.live, fresh: 2, grains: grains.into(), shatter: shatter.into(),
         });
     }
 }
@@ -593,6 +597,7 @@ impl App {
         let old = if reflow { grid.positions(s) } else { Vec::new() };
         s.veil &= !s.shifts.is_empty();
         s.under |= reflow;
+        s.settle = 0;
         s.shifts.clear();
         s.room = s.room.max(cards.len());
         s.model.replace(cards);
@@ -855,6 +860,17 @@ impl App {
             s.include(s.shifts[i].1.bounds);
         }
         s.shifts.retain(|(_, m)| m.progress() < 1.);
+        let mut clear = false;
+        if s.under && s.shifts.is_empty() {
+            s.settle += 1;
+            // 撤掉垫着的画面，它和实时画面比例不同时会从两侧露出来
+            clear = s.settle > 3;
+            s.under = !clear;
+        }
+        for d in s.departures.iter_mut().filter(|d| d.fresh > 0) {
+            d.fresh -= 1;
+            d.start = Instant::now();
+        }
         let (mut restore, mut gone) = (false, false);
         for i in (0..s.departures.len()).rev() {
             let d = &s.departures[i];
@@ -881,7 +897,7 @@ impl App {
             return self.close_pop_ex(false);
         }
         // 关闭被取消或窗口仍在等待保存确认，恢复点击区和缩略图。
-        if restore || s.model.visible.is_empty() && s.departures.is_empty() {
+        if clear || restore || s.model.visible.is_empty() && s.departures.is_empty() {
             s.dirty = None;
             s.pressed = None;
         }
@@ -1037,6 +1053,7 @@ impl App {
         let leave = Leave { g: &self.g, icons: &self.icons, fx: self.cfg.switch_fx, secs: self.cfg.switch_secs, pics: self.switch_pics(), live: self.switch_view() == 1 };
         let Some(Popup { kind: Kind::Switcher(s), hits, .. }) = &mut self.pop else { return };
         let m = &mut s.model;
+        let mut closing = None;
         match hit {
             Some(Act::SwitchMore) => {
                 use crate::popup::{mi, sep};
@@ -1084,14 +1101,12 @@ impl App {
                         s.tucked = if found { 0 } else { h };
                     }
                 } else {
-                    tasks::close(h);
+                    closing = Some(h);
                     if let Some(&(rect, _)) = hits.iter().find(|(_, a)| matches!(a,Act::Activate(v) if *v==h)) {
                         s.depart(&leave, id, rect);
                         s.skip_closing(1);
                     }
                 }
-                // 趁碎裂的工夫给其他卡片抓好画面，补位时要用
-                self.switch_shoot(true);
                 self.timer(crate::app::T_REFRESH, 100);
             }
             Some(Act::Tab(offset)) => {
@@ -1113,6 +1128,12 @@ impl App {
             _ => return,
         }
         self.switch_redraw();
+        // 碎裂的画面先画好再关窗口，否则实时画面先没了，卡片会空几帧
+        if let Some(h) = closing {
+            tasks::close(h);
+            // 趁碎裂的工夫给其他卡片抓好画面，补位时要用
+            self.switch_shoot(true);
+        }
     }
 }
 

@@ -472,6 +472,9 @@ impl App {
                 }
             }
         }
+        for d in s.departures.iter().filter(|d| d.live && d.fresh > 0) {
+            thumbs.push((d.id.0, screen(tile(d.rect), true), false));
+        }
         draw_dust(g, s, self.cfg.switch_badge);
         let footer = R::new(M + 21., M + stage.h - 34., w - 42., 24.);
         let count = t!("switch.count", m.visible.len());
