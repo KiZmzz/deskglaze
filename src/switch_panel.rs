@@ -472,7 +472,7 @@ impl App {
                 }
             }
         }
-        for d in s.departures.iter().filter(|d| d.live && d.fresh > 0) {
+        for d in s.departures.iter().filter(|d| d.live && d.fresh > 1) {
             thumbs.push((d.id.0, screen(tile(d.rect), true), false));
         }
         draw_dust(g, s, self.cfg.switch_badge);

@@ -266,8 +266,9 @@ struct Departure {
     pic: Option<ID2D1Bitmap>,
     icon: Option<ID2D1Bitmap>,
     live: bool,
-    /// 碎裂画面还没显示出来，先留着原来的实时画面
+    /// 起头几帧：先垫好碎裂画面，再撤实时画面，到 0 才请窗口关闭，不露出它退出时的白屏
     fresh: u8,
+    asked: bool,
     grains: Arc<[dust::Grain]>,
     shatter: Arc<dust::Shatter>,
 }
@@ -284,6 +285,16 @@ impl Session {
     fn hold_shifts(&mut self) {
         let now = Instant::now();
         self.shifts.iter_mut().for_each(|(_, m)| m.start = now);
+    }
+    /// 请该关的窗口关闭，all 为真时不再等画面
+    pub(crate) fn ask_close(&mut self, all: bool) -> bool {
+        let mut any = false;
+        for d in self.departures.iter_mut().filter(|d| !d.asked && (all || d.fresh == 0)) {
+            d.asked = true;
+            any = true;
+            tasks::close(d.id.0);
+        }
+        any
     }
     fn closing(&self, c: &Card) -> bool {
         self.departures.iter().any(|d| d.id == (c.hwnd, c.pid))
@@ -337,7 +348,7 @@ impl Session {
             shatter = dust::Shatter::new(q.w, q.h, (900 / (1 + self.departures.len())).max(260), seed);
         }
         self.departures.push(Departure {
-            id, rect, start: Instant::now(), secs: a.secs, title, pic, icon, live: a.live, fresh: 2, grains: grains.into(), shatter: shatter.into(),
+            id, rect, start: Instant::now(), secs: a.secs, title, pic, icon, live: a.live, fresh: 3, asked: true, grains: grains.into(), shatter: shatter.into(),
         });
     }
 }
@@ -902,6 +913,11 @@ impl App {
             s.pressed = None;
         }
         self.draw_pop();
+        if self.session().is_some_and(|s| s.ask_close(false)) {
+            // 趁碎裂的工夫给其他卡片抓好画面，补位时要用
+            self.switch_shoot(true);
+            self.timer(crate::app::T_REFRESH, 100);
+        }
         if hold {
             if let Some(s) = self.session() {
                 s.hold_shifts();
@@ -1053,7 +1069,6 @@ impl App {
         let leave = Leave { g: &self.g, icons: &self.icons, fx: self.cfg.switch_fx, secs: self.cfg.switch_secs, pics: self.switch_pics(), live: self.switch_view() == 1 };
         let Some(Popup { kind: Kind::Switcher(s), hits, .. }) = &mut self.pop else { return };
         let m = &mut s.model;
-        let mut closing = None;
         match hit {
             Some(Act::SwitchMore) => {
                 use crate::popup::{mi, sep};
@@ -1101,10 +1116,14 @@ impl App {
                         s.tucked = if found { 0 } else { h };
                     }
                 } else {
-                    closing = Some(h);
+                    let n = s.departures.len();
                     if let Some(&(rect, _)) = hits.iter().find(|(_, a)| matches!(a,Act::Activate(v) if *v==h)) {
                         s.depart(&leave, id, rect);
                         s.skip_closing(1);
+                    }
+                    match s.departures.get_mut(n) {
+                        Some(d) => d.asked = false,
+                        None => tasks::close(h),
                     }
                 }
                 self.timer(crate::app::T_REFRESH, 100);
@@ -1128,12 +1147,6 @@ impl App {
             _ => return,
         }
         self.switch_redraw();
-        // 碎裂的画面先画好再关窗口，否则实时画面先没了，卡片会空几帧
-        if let Some(h) = closing {
-            tasks::close(h);
-            // 趁碎裂的工夫给其他卡片抓好画面，补位时要用
-            self.switch_shoot(true);
-        }
     }
 }
 

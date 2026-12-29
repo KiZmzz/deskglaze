@@ -340,7 +340,8 @@ fn lay_thumbs(host: HWND, mut old: Vec<crate::fade::Thumb>, want: &[(isize, R, b
 }
 impl Drop for Popup {
     fn drop(&mut self) {
-        if let Kind::Switcher(s) = &self.kind {
+        if let Kind::Switcher(s) = &mut self.kind {
+            s.ask_close(true);
             crate::switcher::dismiss(s.id, self.surf.hwnd);
             self.thumbs.clear();
             return;
