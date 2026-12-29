@@ -243,6 +243,10 @@ pub struct Session {
     departures: Vec<Departure>,
     dots: Option<[ID2D1Bitmap; 2]>,
     shifts: Vec<(isize, Motion)>,
+    /// 实时画面底下也垫一张抓好的画面，补位滑动时用
+    under: bool,
+    /// 滑动中的实时画面已经藏好，可以开始移动
+    veil: bool,
     /// 刚最小化、列表里又没有别的可选的窗口。松开 Alt 时不把它还原
     tucked: isize,
     /// 决定面板大小的窗口数。只增不减，关闭和筛选时外框不跳
@@ -259,6 +263,7 @@ struct Departure {
     title: String,
     pic: Option<ID2D1Bitmap>,
     icon: Option<ID2D1Bitmap>,
+    live: bool,
     grains: Arc<[dust::Grain]>,
     shatter: Arc<dust::Shatter>,
 }
@@ -270,6 +275,11 @@ impl Departure {
 impl Session {
     pub fn animating(&self) -> bool {
         self.motion.is_some() || !self.departures.is_empty() || !self.shifts.is_empty()
+    }
+    /// 补位动画从现在重新计时
+    fn hold_shifts(&mut self) {
+        let now = Instant::now();
+        self.shifts.iter_mut().for_each(|(_, m)| m.start = now);
     }
     fn closing(&self, c: &Card) -> bool {
         self.departures.iter().any(|d| d.id == (c.hwnd, c.pid))
@@ -319,11 +329,11 @@ impl Session {
             grains = dust::field(rect.w, rect.h, seed);
         } else {
             // 同时关很多扇窗时每张少分一些，总绘制量不跟着翻倍
-            let q = panel::picture(panel::tile(rect), pic.as_ref());
+            let q = panel::picture(panel::tile(rect), pic.as_ref(), a.live);
             shatter = dust::Shatter::new(q.w, q.h, (900 / (1 + self.departures.len())).max(260), seed);
         }
         self.departures.push(Departure {
-            id, rect, start: Instant::now(), secs: a.secs, title, pic, icon, grains: grains.into(), shatter: shatter.into(),
+            id, rect, start: Instant::now(), secs: a.secs, title, pic, icon, live: a.live, grains: grains.into(), shatter: shatter.into(),
         });
     }
 }
@@ -334,6 +344,7 @@ struct Leave<'a> {
     fx: u8,
     secs: f32,
     pics: bool,
+    live: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Motion {
@@ -480,9 +491,12 @@ impl App {
     pub(crate) fn switch_view(&self) -> u8 {
         if self.cfg.switch_view == 0 && !self.cfg.previews { 1 } else { self.cfg.switch_view }
     }
-    // 先用手头的画面立即显示，再请后台给这一页补新的
-    fn switch_shoot(&mut self) {
-        if self.switch_view() != 0 {
+    fn switch_pics(&self) -> bool {
+        self.switch_view() != 2 && self.cfg.previews
+    }
+    // 先用手头的画面立即显示，再请后台给这一页补新的。renew 为假时只补还没有的
+    fn switch_shoot(&mut self, renew: bool) {
+        if !self.switch_pics() {
             return;
         }
         let grid = self.switch_grid();
@@ -491,7 +505,7 @@ impl App {
         let page: Vec<isize> = grid.positions(s).into_iter().map(|((h, _), _)| h).collect();
         for h in page {
             let w = tasks::hw(h);
-            let fresh = tasks::has_shot(h) && self.shots.get(&h).is_some_and(|t| now.duration_since(*t).as_millis() < 1500);
+            let fresh = tasks::has_shot(h) && (!renew || self.shots.get(&h).is_some_and(|t| now.duration_since(*t).as_millis() < 1500));
             if !fresh && !unsafe { IsIconic(w) }.as_bool() && !tasks::self_drawn(w) {
                 self.shots.insert(h, now);
                 tasks::shoot(h);
@@ -499,12 +513,15 @@ impl App {
         }
     }
     fn switch_shot(&mut self, h: isize) {
-        if self.switch_view() != 0 {
+        if !self.switch_pics() {
             return;
         }
-        let grid = self.switch_grid();
+        let (grid, live) = (self.switch_grid(), self.switch_view() == 1);
         let Some(s) = self.session() else { return };
         s.pics.get_mut().remove(&h);
+        if live && !s.under {
+            return;
+        }
         let Some((_, r)) = grid.positions(s).into_iter().find(|((v, _), _)| *v == h) else { return };
         s.include(r.inset(-10.));
         // 动画进行中下一帧自然会画到
@@ -552,7 +569,8 @@ impl App {
         }
         let mut cards = self.switch_cards();
         let grid = self.switch_grid();
-        let slide = crate::fade::on();
+        // 不许留画面时，实时画面跟不上滑动，直接换位
+        let slide = crate::fade::on() && (self.switch_view() != 1 || self.switch_pics());
         let s = self.session().unwrap();
         cards.retain(valid);
         // 还在碎的卡片先占着原位，散完再让别的卡片补过来
@@ -573,6 +591,8 @@ impl App {
         }
         let reflow = slide && s.model.cards.iter().any(|o| !cards.iter().any(|c| (c.hwnd, c.pid) == (o.hwnd, o.pid)));
         let old = if reflow { grid.positions(s) } else { Vec::new() };
+        s.veil &= !s.shifts.is_empty();
+        s.under |= reflow;
         s.shifts.clear();
         s.room = s.room.max(cards.len());
         s.model.replace(cards);
@@ -595,8 +615,7 @@ impl App {
         self.switch_redraw();
         // 换名单要整页重画，这段时间不算进补位动画，否则第一步就跳一大截
         if let Some(s) = self.session() {
-            let now = Instant::now();
-            s.shifts.iter_mut().for_each(|(_, m)| m.start = now);
+            s.hold_shifts();
         }
     }
     pub fn switch_event(&mut self, id: usize, key: u16) {
@@ -777,7 +796,7 @@ impl App {
             } else {
                 end(id);
             }
-            a.switch_shoot();
+            a.switch_shoot(a.switch_view() == 0);
         });
     }
     fn switch_commit(&mut self) {
@@ -802,7 +821,7 @@ impl App {
     #[cfg(feature = "shot")]
     pub fn switch_dust_preview(&mut self, most: usize) -> usize {
         let grid = self.switch_grid();
-        let leave = Leave { g: &self.g, icons: &self.icons, fx: self.cfg.switch_fx, secs: self.cfg.switch_secs, pics: self.switch_view() == 0 };
+        let leave = Leave { g: &self.g, icons: &self.icons, fx: self.cfg.switch_fx, secs: self.cfg.switch_secs, pics: self.switch_pics(), live: self.switch_view() == 1 };
         let Some(Popup { kind: Kind::Switcher(s), .. }) = &mut self.pop else { return 0 };
         for (id, q) in grid.positions(s).into_iter().take(dust::LIMIT.min(most)) {
             s.depart(&leave, id, q);
@@ -826,6 +845,11 @@ impl App {
             if !done {
                 s.motion = Some(m);
             }
+        }
+        // 先原地藏好实时画面，下一帧才开始移动
+        let hold = !s.shifts.is_empty() && !std::mem::replace(&mut s.veil, true);
+        if hold {
+            s.hold_shifts();
         }
         for i in 0..s.shifts.len() {
             s.include(s.shifts[i].1.bounds);
@@ -862,6 +886,11 @@ impl App {
             s.pressed = None;
         }
         self.draw_pop();
+        if hold {
+            if let Some(s) = self.session() {
+                s.hold_shifts();
+            }
+        }
     }
     fn switch_redraw(&mut self) {
         if let Some(p) = &mut self.pop {
@@ -1005,7 +1034,7 @@ impl App {
         self.switch_redraw();
     }
     pub fn switch_click(&mut self, hit: Option<Act>) {
-        let leave = Leave { g: &self.g, icons: &self.icons, fx: self.cfg.switch_fx, secs: self.cfg.switch_secs, pics: self.switch_view() != 2 && self.cfg.previews };
+        let leave = Leave { g: &self.g, icons: &self.icons, fx: self.cfg.switch_fx, secs: self.cfg.switch_secs, pics: self.switch_pics(), live: self.switch_view() == 1 };
         let Some(Popup { kind: Kind::Switcher(s), hits, .. }) = &mut self.pop else { return };
         let m = &mut s.model;
         match hit {
@@ -1061,6 +1090,8 @@ impl App {
                         s.skip_closing(1);
                     }
                 }
+                // 趁碎裂的工夫给其他卡片抓好画面，补位时要用
+                self.switch_shoot(true);
                 self.timer(crate::app::T_REFRESH, 100);
             }
             Some(Act::Tab(offset)) => {

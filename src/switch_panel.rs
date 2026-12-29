@@ -61,9 +61,14 @@ fn cover(halo: R, q: R) -> f32 {
 pub(super) fn tile(q: R) -> R {
     R::new(q.x + 8., q.y + 8., q.w - 16., q.h - 38.)
 }
+/// 卡片里放画面的地方。实时画面盖在最上层，要给编号和按钮让出一条
+pub(super) fn screen(tile: R, live: bool) -> R {
+    let (r, top) = (tile.inset(5.), if live { 25. } else { 0. });
+    R::new(r.x, r.y + top, r.w, r.h - top)
+}
 /// 画面按原比例放进卡片；没有画面时占满
-pub(super) fn picture(tile: R, pic: Option<&ID2D1Bitmap>) -> R {
-    let r = tile.inset(5.);
+pub(super) fn picture(tile: R, pic: Option<&ID2D1Bitmap>, live: bool) -> R {
+    let r = screen(tile, live);
     let Some(z) = pic.map(|b| unsafe { b.GetSize() }).filter(|z| z.width > 0. && z.height > 0.) else { return r };
     let k = (r.w / z.width).min(r.h / z.height);
     let (w, h) = (z.width * k, z.height * k);
@@ -93,7 +98,7 @@ fn badge(g: &Gfx, icon: &ID2D1Bitmap, tile: R, op: f32) {
 fn draw_shatter(g: &Gfx, d: &Departure, with_badge: bool) {
     let t = d.progress();
     let tile = tile(d.rect);
-    let q = picture(tile, d.pic.as_ref());
+    let q = picture(tile, d.pic.as_ref(), d.live);
     // 底框和标题先退场，留下画面自己散开
     let fade = (1. - t / 0.45).clamp(0., 1.);
     if fade > 0. {
@@ -151,7 +156,7 @@ fn draw_shatter(g: &Gfx, d: &Departure, with_badge: bool) {
             g.fill(r, 0., rgba(0, 0.16 * a));
         }
     }
-    if let Some(ic) = d.icon.as_ref().filter(|_| with_badge && d.pic.is_some()) {
+    if let Some(ic) = d.icon.as_ref().filter(|_| with_badge && !d.live && d.pic.is_some()) {
         badge(g, ic, tile, (1. - (t - 0.35) / 0.35).clamp(0., 1.));
     }
 }
@@ -371,12 +376,17 @@ impl App {
                 slot
             };
             let tile = tile(q);
-            let shot = if view == 0 { s.pic(g, c.hwnd) } else { None };
+            let shot = if view == 0 || view == 1 && s.under { s.pic(g, c.hwnd) } else { None };
+            let sliding = s.shifts.iter().any(|(h, _)| *h == c.hwnd);
             // 还没抓到画面时先由系统缩略图顶上，画面到了再换
-            let live = view == 1 || view == 0 && shot.is_none() && !c.minimized && !s.shifts.iter().any(|(h, _)| *h == c.hwnd);
+            let live = match view {
+                // 滑动时藏起来，由画在卡片里的画面代替，免得和卡片错开一帧
+                1 => !(sliding && s.veil && shot.is_some()),
+                0 => shot.is_none() && !c.minimized && !sliding,
+                _ => false,
+            };
             if live {
-                let r = tile.inset(5.);
-                thumbs.push((c.hwnd, if view == 1 { R::new(r.x, r.y + 25., r.w, r.h - 25.) } else { r }, c.minimized));
+                thumbs.push((c.hwnd, screen(tile, view == 1), c.minimized));
             }
             if !hover && !active && g.out(q, 2.) {
                 continue;
@@ -401,11 +411,11 @@ impl App {
                 icon(c, R::new(mid - sz / 2., iy, sz, sz));
                 g.text(&c.app, R::new(tile.x + 6., iy + sz + 7., tile.w - 12., 17.), 11.5, false, Al::C, ink(0.70));
             } else {
-                let r = picture(tile, shot.as_ref());
+                let r = picture(tile, shot.as_ref(), view == 1);
                 if let Some(b) = &shot {
                     g.image_round(b, r, 8.);
                     g.stroke(r.inset(0.4), 8., ink(if g.lit() { 0.16 } else { 0.10 }), 0.8);
-                    if self.cfg.switch_badge {
+                    if self.cfg.switch_badge && view == 0 {
                         if let Some(ic) = self.icons.get(&c.key, &c.exe, c.hwnd, 64) {
                             badge(g, &ic, tile, 1.);
                         }
