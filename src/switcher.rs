@@ -593,6 +593,11 @@ impl App {
         s.group_start = 0;
         s.motion = None;
         self.switch_redraw();
+        // 换名单要整页重画，这段时间不算进补位动画，否则第一步就跳一大截
+        if let Some(s) = self.session() {
+            let now = Instant::now();
+            s.shifts.iter_mut().for_each(|(_, m)| m.start = now);
+        }
     }
     pub fn switch_event(&mut self, id: usize, key: u16) {
         if key == SHOT {

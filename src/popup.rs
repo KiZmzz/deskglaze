@@ -306,6 +306,38 @@ pub struct Popup {
     /// 用方向键选行时鼠标在哪；重画后系统会补发移动消息，位置没变的不算
     pub(crate) skip_move: Option<(i32, i32)>,
 }
+/// 把窗口缩略图摆到位；old 里已有的接着用
+fn lay_thumbs(host: HWND, mut old: Vec<crate::fade::Thumb>, want: &[(isize, R, bool)], s: f32, alpha: f32) -> Vec<crate::fade::Thumb> {
+    let mut out = Vec::with_capacity(want.len());
+    for &(src, r, iconic) in want {
+        unsafe {
+            let kept = old.iter().position(|t| t.of(src)).map(|i| old.swap_remove(i).take());
+            let Some(t) = kept.or_else(|| DwmRegisterThumbnail(host, tasks::hw(src)).ok()) else { continue };
+            let sz = DwmQueryThumbnailSourceSize(t).unwrap_or_default();
+            if valid_thumb_size(sz.cx, sz.cy, iconic) {
+                let k = (r.w / sz.cx as f32).min(r.h / sz.cy as f32);
+                let (tw, th) = (sz.cx as f32 * k, sz.cy as f32 * k);
+                let (tx, ty) = (r.x + (r.w - tw) / 2.0, r.y + (r.h - th) / 2.0);
+                let at = DWM_THUMBNAIL_PROPERTIES {
+                    dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
+                    rcDestination: RECT {
+                        left: (tx * s).round() as i32,
+                        top: (ty * s).round() as i32,
+                        right: ((tx + tw) * s).round() as i32,
+                        bottom: ((ty + th) * s).round() as i32,
+                    },
+                    opacity: (alpha * 255.0) as u8, fVisible: true.into(), ..Default::default()
+                };
+                if DwmUpdateThumbnailProperties(t, &at).is_ok() {
+                    out.push(crate::fade::Thumb::new(t, tasks::hw(src), at));
+                    continue;
+                }
+            }
+            let _ = DwmUnregisterThumbnail(t);
+        }
+    }
+    out
+}
 impl Drop for Popup {
     fn drop(&mut self) {
         if let Kind::Switcher(s) = &self.kind {
@@ -1114,8 +1146,11 @@ impl App {
         let bare = App::fan_loose(&p.kind);
         if !loose { p.surf.glass((blur && !bare).then_some(plate), rad, op); }
         hits.clear();
-        thumbs.clear();
-        p.surf.draw_in(&self.g, 255, part, |g| {
+        let (host, alpha) = (p.surf.hwnd, p.surf.fx.get().0);
+        let mut laid = if let Kind::Switcher(x) = &mut p.kind { Some((x.scale, std::mem::take(&mut x.layout))) } else { None };
+        let mut live = std::mem::take(&mut p.thumbs);
+        p.surf.draw_then(&self.g, 255, part, |g| {
+            let mut thumbs = vec![];
             #[cfg(feature = "shot")] let lap = std::time::Instant::now();
             if !loose && !bare {
                 // 设置是普通窗口，边栏后面不画花样
@@ -1126,47 +1161,24 @@ impl App {
             }
             #[cfg(feature = "shot")] { g.flush(); crate::shot::lap(6, lap); }
             self.content(g, p, &mut hits, &mut thumbs);
+            thumbs
+        }, |thumbs, _, _| {
+            // 缩略图和面板是分开交给系统的，紧挨着交才不容易落在两帧里、看着错位。
+            // 切换器的缩略图原地改位置，重新登记会闪；没变的不动
+            match &mut laid {
+                Some((scale, layout)) => if *scale != s || *layout != thumbs {
+                    live = lay_thumbs(host, std::mem::take(&mut live), &thumbs, s, alpha);
+                    (*scale, *layout) = (s, thumbs);
+                },
+                None => { live.clear(); live = lay_thumbs(host, vec![], &thumbs, s, alpha); }
+            }
         });
+        p.thumbs = live;
+        if let (Kind::Switcher(x), Some(l)) = (&mut p.kind, laid) { (x.scale, x.layout) = l; }
         if loose && part.is_none() { let c = self.cards.borrow(); p.surf.glass_cards(if blur { &c } else { &[] }, op); }
         self.g.look.set(255);
         p.hits = hits;
         if p.carry.as_ref().is_some_and(|c| c.drawn()) { p.carry = None; self.glide.unmark(); }
-        // 同页移动选框无需注销、重建每个 DWM 缩略图。
-        if let Kind::Switcher(session) = &mut p.kind {
-            if session.scale == s && session.layout == thumbs { return; }
-            session.layout.clone_from(&thumbs);
-            session.scale = s;
-        }
-        // 切换器的卡片每帧都可能在动，已有的缩略图原地改位置，重新登记会闪
-        let mut old = std::mem::take(&mut p.thumbs);
-        if !matches!(p.kind, Kind::Switcher(_)) { old.clear(); }
-        for (src, r, iconic) in thumbs {
-            unsafe {
-                let kept = old.iter().position(|t| t.of(src)).map(|i| old.swap_remove(i).take());
-                let Some(t) = kept.or_else(|| DwmRegisterThumbnail(p.surf.hwnd, tasks::hw(src)).ok()) else { continue };
-                let sz = DwmQueryThumbnailSourceSize(t).unwrap_or_default();
-                if valid_thumb_size(sz.cx, sz.cy, iconic) {
-                    let k = (r.w / sz.cx as f32).min(r.h / sz.cy as f32);
-                    let (tw, th) = (sz.cx as f32 * k, sz.cy as f32 * k);
-                    let (tx, ty) = (r.x + (r.w - tw) / 2.0, r.y + (r.h - th) / 2.0);
-                    let at = DWM_THUMBNAIL_PROPERTIES {
-                        dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
-                        rcDestination: RECT {
-                            left: (tx * s).round() as i32,
-                            top: (ty * s).round() as i32,
-                            right: ((tx + tw) * s).round() as i32,
-                            bottom: ((ty + th) * s).round() as i32,
-                        },
-                        opacity: (p.surf.fx.get().0 * 255.0) as u8, fVisible: true.into(), ..Default::default()
-                    };
-                    if DwmUpdateThumbnailProperties(t, &at).is_ok() {
-                        p.thumbs.push(crate::fade::Thumb::new(t, tasks::hw(src), at));
-                        continue;
-                    }
-                }
-                let _ = DwmUnregisterThumbnail(t);
-            }
-        }
     }
 
     // ---------- 内容 ----------
