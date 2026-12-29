@@ -243,6 +243,8 @@ pub struct Session {
     departures: Vec<Departure>,
     dots: Option<[ID2D1Bitmap; 2]>,
     shifts: Vec<(isize, Motion)>,
+    /// 刚最小化、列表里又没有别的可选的窗口。松开 Alt 时不把它还原
+    tucked: isize,
     /// 决定面板大小的窗口数。只增不减，关闭和筛选时外框不跳
     room: usize,
     /// 卡片画面。None 表示还没抓到，收到通知后再取
@@ -627,7 +629,7 @@ impl App {
                     s.model.pinned = true;
                     a.switch_redraw();
                 } else {
-                    if s.model.release().is_some() {
+                    if s.model.release().is_some_and(|c| c.hwnd != s.tucked) {
                         a.switch_commit();
                     }
                     // 没有可切换的窗口时也要收起
@@ -886,6 +888,7 @@ impl App {
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
         let nums = self.cfg.switch_nums;
         let session = self.session().unwrap();
+        session.tucked = 0;
         let m = &mut session.model;
         if matches!(key, NEXT | PREV | SAME | SAME_BACK) {
             let had_selection = m.selected().is_some();
@@ -1039,7 +1042,12 @@ impl App {
                     tasks::minimize(h);
                     // 否则松开 Alt 又把它还原了
                     if m.selected().is_some_and(|c| c.hwnd == h) {
-                        m.step(1);
+                        let open = |c: &Card| c.hwnd != h && !unsafe { IsIconic(tasks::hw(c.hwnd)) }.as_bool();
+                        let found = (0..m.visible.len()).any(|_| {
+                            m.step(1);
+                            m.selected().is_some_and(open)
+                        });
+                        s.tucked = if found { 0 } else { h };
                     }
                 } else {
                     tasks::close(h);
@@ -1062,6 +1070,7 @@ impl App {
             }
             Some(Act::App(key)) => {
                 s.shifts.clear();
+                s.tucked = 0;
                 m.filter = if m.filter.as_ref() == Some(&key) || key.is_empty() { None } else { Some(key) };
                 m.find();
             }
