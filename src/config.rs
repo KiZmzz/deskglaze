@@ -136,7 +136,7 @@ macro_rules! opts {
 
 opts! {
     flag {
-        switcher = false, switch_same = true, switch_here = true, switch_full = true, switch_groups = true, switch_hover = true,
+        switcher = true, switch_same = true, switch_here = true, switch_full = true, switch_groups = true, switch_hover = false,
         switch_min = true, switch_mon = false, switch_hold = true, switch_nums = true, switch_badge = true, switch_tips = true,
         tile = true, magnify = true, autohide = false, hide_taskbar = true, tray_host = true, own_toasts = true, previews = true, glance = true, update = true,
         apps_button = true, show_bin = true, apps_names = true, apps_tools = false, apps_junk = false, show_running = true, desk_here = false, labels = true, bounce = true, genie = true, panel_fx = true, wobble = false, click_min = true, wheel = false,
@@ -145,7 +145,7 @@ opts! {
         slide_fx = true, dock_float = false, text_follow = false, week_sun = false, bar_max_any = false, dot_many = true,
     }
     num {
-        switch_width = 256.0, 180.0, 360.0; switch_cols = 5.0, 2.0, 8.0; switch_wait = 75.0, 0.0, 400.0; switch_peek = 300.0, 100.0, 1500.0; switch_secs = 1.0, 0.3, 2.0;
+        switch_width = 270.0, 180.0, 360.0; switch_cols = 6.0, 2.0, 8.0; switch_wait = 75.0, 0.0, 400.0; switch_peek = 300.0, 100.0, 1500.0; switch_secs = 1.0, 0.3, 2.0;
         icon = 48.0, 28.0, 80.0; mag_scale = 1.6, 1.1, 2.2; gap = 6.0, 0.0, 24.0; radius = 0.30, 0.0, 0.5;
         hide_wait = 0.4, 0.0, 3.0; dock_w = 0.0, 0.0, 100.0; dock_h = 0.0, 0.0, 40.0; margin = 6.0, 0.0, 40.0;
         alpha = 0.55, 0.0, 1.0; blur = 1.0, 0.0, 1.0; bar_alpha = 0.55, 0.0, 1.0;
@@ -163,7 +163,7 @@ opts! {
         lang = 0, 3; palette = 0, 12; bar_user = 0, 3; bar_wheel = 0, 3; bar_dbl = 0, 4;
         hot_a = 0, 9; hot_b = 0, 9; hot_c = 0, 9; hot_d = 0, 9;
         render = 0, 4; finish = 0, 9;
-        switch_view = 0, 3; switch_fx = 0, 3;
+        switch_view = 1, 3; switch_fx = 0, 3;
     }
 }
 
@@ -781,7 +781,8 @@ mod tests {
     #[test]
     fn switcher_roundtrip() {
         let defaults = Config::parse("");
-        assert!(!defaults.switcher && defaults.switch_view == 0 && defaults.switch_fx == 0 && defaults.switch_secs == 1.);
+        assert!(defaults.switcher && !defaults.switch_hover && defaults.switch_view == 1 && defaults.switch_fx == 0 && defaults.switch_secs == 1.);
+        assert_eq!((defaults.switch_cols, defaults.switch_width), (6., 270.));
         let c = Config::parse("switcher=1\nswitch_cols=5\nswitch_width=284\nswitch_full=0\nswitch_here=0\nswitch_hover=1\nswitch_view=2\nswitch_fx=1\nswitch_secs=1.5\nhotkey=ctrl+shift+k|:switcher");
         let saved = Config::parse(&c.text());
         assert!(saved.switcher && saved.switch_hover && !saved.switch_full && !saved.switch_here);
