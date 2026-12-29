@@ -61,6 +61,9 @@ impl Fade {
 pub struct Thumb { id: isize, src: HWND, at: DWM_THUMBNAIL_PROPERTIES }
 impl Thumb {
     pub fn new(id: isize, src: HWND, at: DWM_THUMBNAIL_PROPERTIES) -> Thumb { Thumb { id, src, at } }
+    pub fn of(&self, src: isize) -> bool { self.src.0 as isize == src }
+    /// 取出句柄，由调用方接着用
+    pub fn take(self) -> isize { std::mem::ManuallyDrop::new(self).id }
     pub fn fade(&self, a: f32) {
         let p = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_OPACITY, opacity: (a * 255.0) as u8, ..Default::default() };
         unsafe { let _ = DwmUpdateThumbnailProperties(self.id, &p); }

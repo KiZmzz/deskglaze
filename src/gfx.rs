@@ -138,6 +138,7 @@ pub struct Gfx {
     /// 文字颜色覆盖：0 跟随主题 1 浅色 2 深色
     pub ink: std::cell::Cell<u8>,
     /// 液态玻璃的渐变画刷（表面、边缘），首次使用时创建
+    selection: RefCell<Option<(bool, C, ID2D1LinearGradientBrush, ID2D1LinearGradientBrush)>>,
     grads: std::cell::OnceCell<Option<(ID2D1LinearGradientBrush, ID2D1LinearGradientBrush)>>,
     /// 当前表面左上角（相对主屏的物理像素）；有值时液态玻璃边缘折射壁纸
     pub origin: std::cell::Cell<Option<(i32, i32, f32)>>,
@@ -188,7 +189,7 @@ impl Gfx {
             let has = |f: PCWSTR| all.as_ref().is_none_or(|c: &IDWriteFontCollection| { let (mut i, mut ok) = (0, Default::default()); c.FindFamilyName(f, &mut i, &mut ok).is_err() || ok.as_bool() });
             let or = |new: PCWSTR, old: PCWSTR| if has(new) { new } else { old };
             let fams = (or(w!("Segoe UI Variable Text"), w!("Segoe UI")), or(w!("Segoe Fluent Icons"), w!("Segoe MDL2 Assets")));
-            Ok(Gfx { fams, old_icons: !has(w!("Segoe Fluent Icons")), dw, rt, soft, gpu, d2d, kind, lost: Default::default(), fails: Default::default(), brush, p_text, p_bold, p_smooth, rmode: std::cell::Cell::new(1), fmts: Default::default(), widths: Default::default(), lines: Default::default(), clips: Default::default(), comp: None, acrylic: false, queue: None, dark: false, pal: 0, tones: None, accent: rgba(0x0A84FF, 1.0), edge: 1.0, shadow: 1.0, finish: Default::default(), font: 0, style: 0, alpha: 0.55, blur: 1.0, ink: Default::default(), grads: Default::default(), origin: Default::default(), lens: Default::default(), bend: Default::default(), dry: std::cell::Cell::new(false), look: std::cell::Cell::new(255) })
+            Ok(Gfx { fams, old_icons: !has(w!("Segoe Fluent Icons")), dw, rt, soft, gpu, d2d, kind, lost: Default::default(), fails: Default::default(), brush, p_text, p_bold, p_smooth, rmode: std::cell::Cell::new(1), fmts: Default::default(), widths: Default::default(), lines: Default::default(), clips: Default::default(), comp: None, acrylic: false, queue: None, dark: false, pal: 0, tones: None, accent: rgba(0x0A84FF, 1.0), edge: 1.0, shadow: 1.0, finish: Default::default(), font: 0, style: 0, alpha: 0.55, blur: 1.0, ink: Default::default(), grads: Default::default(), selection: Default::default(), origin: Default::default(), lens: Default::default(), bend: Default::default(), dry: std::cell::Cell::new(false), look: std::cell::Cell::new(255) })
         }
     }
 
@@ -204,6 +205,7 @@ impl Gfx {
             self.brush = rt.CreateSolidColorBrush(&rgba(0, 1.0), None)?;
             (self.rt, self.soft, self.gpu, self.kind) = (rt, soft, gpu, kind);
             self.grads = Default::default();
+            self.selection = Default::default();
             *self.lens.borrow_mut() = None;
             self.clips.borrow_mut().clear();
         }
@@ -317,6 +319,12 @@ impl Gfx {
     pub fn image(&self, b: &ID2D1Bitmap, r: R, op: f32) {
         if self.dry.get() { return; }
         unsafe { self.rt.DrawBitmap(b, Some(&r.d2()), op, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None) }
+    }
+    /// 只画图片里 src 这一块，src 用图片自己的像素坐标。smooth 为假时取最近的像素，几个点大的碎片看不出差别，快得多
+    pub fn image_cut(&self, b: &ID2D1Bitmap, r: R, src: R, op: f32, smooth: bool) {
+        if self.dry.get() { return; }
+        let mode = if smooth { D2D1_BITMAP_INTERPOLATION_MODE_LINEAR } else { D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR };
+        unsafe { self.rt.DrawBitmap(b, Some(&r.d2()), op, mode, Some(&src.d2())) }
     }
     /// 动作图里的一格画进 r。b 是补成正方形的整张图，按格子的长宽比算出图真正占的那一块；deg 为绕中心顺时针角度
     pub fn sprite(&self, b: &ID2D1Bitmap, r: R, (cols, rows, n): (u32, u32, u32), flip: bool, deg: f32) {
@@ -615,6 +623,34 @@ impl Gfx {
         unsafe { self.rt.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr() as _), w * 4, &p).ok() }
     }
 
+    /// 切换器选框。色板不变时只移动渐变的端点。
+    pub fn selection_plate(&self, r: R) -> bool {
+        let dark = self.lit();
+        let mut cache = self.selection.borrow_mut();
+        unsafe {
+            if !cache.as_ref().is_some_and(|(d, c, ..)| *d == dark && *c == self.accent) {
+                let mk = |c: C, top: f32, bottom: f32| -> Result<ID2D1LinearGradientBrush> {
+                    let stops = [D2D1_GRADIENT_STOP { position: 0., color: C { a: top, ..c } },
+                                 D2D1_GRADIENT_STOP { position: 1., color: C { a: bottom, ..c } }];
+                    let colors = self.rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+                    self.rt.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES::default(), None, &colors)
+                };
+                let white = rgba(0xffffff, 1.);
+                let (body, edge) = if dark { (mk(white, 0.20, 0.10), mk(white, 0.72, 0.28)) }
+                                   else { (mk(white, 0.78, 0.50), mk(self.accent, 0.82, 0.62)) };
+                let (Ok(body), Ok(edge)) = (body, edge) else { return false };
+                *cache = Some((dark, self.accent, body, edge));
+            }
+            let Some((_, _, body, edge)) = cache.as_ref() else { return false };
+            for brush in [body, edge] {
+                brush.SetStartPoint(Vector2 { X: r.x, Y: r.y });
+                brush.SetEndPoint(Vector2 { X: r.x, Y: r.y + r.h });
+            }
+            self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r.d2(), radiusX: 15., radiusY: 15. }, body);
+            self.rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r.inset(0.9).d2(), radiusX: 14.1, radiusY: 14.1 }, edge, 1.8, None);
+        }
+        true
+    }
     fn grads(&self) -> Option<&(ID2D1LinearGradientBrush, ID2D1LinearGradientBrush)> {
         self.grads.get_or_init(|| unsafe {
             let mk = |s: &[(f32, f32)]| -> Result<ID2D1LinearGradientBrush> {

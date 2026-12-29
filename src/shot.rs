@@ -103,6 +103,145 @@ pub fn run() {
     for s in std::env::args().skip(2) {
         let (k, v) = s.split_once(':').unwrap_or((&s, ""));
         match k {
+            // 需要 DESKGLAZE_SCREENS=1；不移动系统鼠标。复用真实拖动、DPI 换算、松手重绘和最大化路径。
+            "prefs-drag" => with(|a| {
+                a.open_prefs();
+                let original = a.rest.len();
+                if v == "simulate" && original == 0 {
+                    say("模拟显示器布局，仅验证窗口移动、缩放和重绘逻辑".into());
+                    let primary = a.screen;
+                    for (index, (left, top, scale)) in [
+                        (primary.left - 2560, primary.top - 180, 1.5),
+                        (primary.right, primary.top, 1.25),
+                        (primary.left, primary.top - 1440, 2.0),
+                        (primary.left, primary.bottom, 1.0),
+                    ].into_iter().enumerate() {
+                        let display = view::Info {
+                            id: format!("simulation-{index}"), mon: -1 - index as isize,
+                            rect: RECT { left, top, right: left+2560, bottom: top+1440 },
+                            scale, dpi: scale, hz: 60, primary: false,
+                        };
+                        match view::View::new(&a.g, &display) {
+                            Ok(screen) => a.rest.push(screen),
+                            Err(e) => say(format!("模拟显示器创建失败 {e}")),
+                        }
+                    }
+                }
+                let mut targets: Vec<_> = a.rest.iter().map(|v|(v.mon,v.screen,v.scale)).collect();
+                if targets.is_empty() { say("跨屏自检跳过，需要两块屏幕".into()); return; }
+                targets.push((a.mon,a.screen,a.scale));
+                a.in_prefs(|a| {
+                    // 除常规落点外，在上下屏接缝附近松手，再检查重绘和最大化还原。
+                    let mut points = Vec::new();
+                    for &(mon,r,scale) in &targets {
+                        let x = r.left + (r.right-r.left)/2;
+                        points.push((mon,r,scale,x,r.top+(r.bottom-r.top)/4));
+                        for &(_,other,_) in &targets {
+                            let left = r.left.max(other.left);
+                            let right = r.right.min(other.right);
+                            if right <= left { continue; }
+                            let seam_x = left + (right-left)/2;
+                            if other.bottom == r.top { points.push((mon,r,scale,seam_x,r.top+2)); }
+                            if other.top == r.bottom { points.push((mon,r,scale,seam_x,r.bottom-2)); }
+                        }
+                    }
+                    for (mon,r,scale,x,y) in points {
+                        let Some(p) = &mut a.pop else {say("无法打开设置".into());return;};
+                        let h=p.surf.hwnd;
+                        p.grab=(p.surf.w/2,(32.*p.surf.scale).round() as i32);
+                        p.base=gfx::R::new(0.5,32.,0.,0.);
+                        p.drag=Some((Default::default(),popup::Act::WinMove));
+                        let pt=POINT{x,y};
+                        a.win_drag_to(&popup::Act::WinMove,pt);
+                        let Some(p) = &mut a.pop else {return};
+                        p.drag=None;
+                        let pos=(p.surf.x,p.surf.y);
+                        a.draw_pop();
+                        let Some(p)=&a.pop else {return;};
+                        let stable=a.prefs_mon==mon && p.surf.scale==scale && p.surf.hwnd==h && (p.surf.x,p.surf.y)==pos
+                            && (pt.x-pos.0-p.surf.w/2).abs()<=1 && pt.y-pos.1==(32.*scale).round() as i32;
+                        a.setting(popup::Act::Win(2));
+                        let zoom=a.pop.as_ref().is_some_and(|p|p.zoom && p.surf.x>=r.left-32 && p.surf.x<r.right && p.surf.y>=r.top-32 && p.surf.y<r.bottom);
+                        a.setting(popup::Act::Win(2));
+                        let restored=a.pop.as_ref().is_some_and(|p|!p.zoom && (p.surf.x,p.surf.y)==pos);
+                        say(format!("跨屏 {r:?} y={y} 缩放={scale} 松手稳定={stable} 最大化={zoom} 还原={restored}"));
+                    }
+                });
+                a.rest.truncate(original);
+            }),
+            // 不接管键盘、不激活目标。只量 UI 线程的处理和提交，不把离屏耗时当成显示帧率。
+            "switch-dust" => {
+                with(|a| a.switch_search());
+                pump(400);
+                let mut n=0;
+                with(|a| a.on_pop(|a| {
+                    if v.starts_with("force") { crate::fade::set(1.); }
+                    n=a.switch_dust_preview(if v.ends_with("one") { 1 } else { usize::MAX });
+                }));
+                say(format!("粒子自检，模拟离场 {n} 张卡片，未发送关闭请求"));
+                if n>0 { save("switch-dust"); }
+                let (mut worst, mut total) = (Duration::ZERO, Duration::ZERO);
+                for i in 0..5 {
+                    let (w, t) = pump(240);
+                    worst = worst.max(w);
+                    total += t;
+                    if n>0 && i<4 { save(&format!("switch-dust-{i}")); }
+                }
+                say(format!("粒子自检 1200ms 内消息循环最慢 {worst:?}，累计处理 {total:?}"));
+                with(|a| a.on_pop(|a| {
+                    if let Some(popup::Popup { kind: popup::Kind::Switcher(s), .. }) = &a.pop {
+                        say(format!("离场后动画是否仍在运行 {}",s.animating()));
+                        a.close_pop();
+                    }
+                }));
+            }
+            "switcher" => {
+                let t = Instant::now();
+                with(|a| a.switch_search());
+                let open = t.elapsed().as_micros();
+                pump(400);
+                with(|a| a.on_pop(|a| {
+                    for ch in v.encode_utf16() { a.switch_char(ch); }
+                }));
+                let mut count = 0;
+                let mut samples = Vec::new();
+                with(|a| a.on_pop(|a| {
+                    let Some(popup::Popup { kind: popup::Kind::Switcher(s), .. }) = &a.pop else { return };
+                    count = s.model.visible.len();
+                    if count < 2 { return; }
+                    for _ in 0..120 {
+                        let t = Instant::now();
+                        a.switch_key(VK_RIGHT.0);
+                        samples.push(t.elapsed().as_micros());
+                    }
+                }));
+                if samples.is_empty() {
+                    say(format!("窗口切换自检跳过，需要至少两个窗口，当前 {count}"));
+                } else {
+                    samples.sort_unstable();
+                    say(format!("窗口切换 {count} 窗口，打开 {open}µs，方向键处理与提交 n=120 median={}µs p95={}µs max={}µs", (samples[59]+samples[60])/2, samples[113], samples[119]));
+                    // 连按时每一帧的耗时，和选框每帧走了多远
+                    crate::fade::set(1.);
+                    let (mut cost, mut path) = (Vec::new(), Vec::new());
+                    for _ in 0..count * 2 {
+                        with(|a| a.on_pop(|a| a.switch_key(VK_RIGHT.0)));
+                        for _ in 0..8 {
+                            let t = Instant::now();
+                            with(|a| a.tick());
+                            cost.push(t.elapsed().as_micros());
+                            with(|a| if let Some(popup::Popup { kind: popup::Kind::Switcher(s), .. }) = &a.pop {
+                                path.push(s.motion.as_ref().map(|m| { let r = m.rect(); (r.x as i32, r.y as i32) }));
+                            });
+                            crate::vsync();
+                        }
+                    }
+                    cost.sort_unstable();
+                    say(format!("选框移动 {} 帧，每帧 median={}µs p95={}µs max={}µs 轨迹 {:?}", cost.len(), cost[cost.len() / 2], cost[cost.len() * 95 / 100], cost[cost.len() - 1], &path[..count * 8]));
+                    pump(400);
+                    save("switcher");
+                }
+                with(|a| a.on_pop(|a| if a.switch_open() { a.close_pop(); }));
+            }
             // 开始菜单固定的应用，和用快捷键打开指定样式
             "startpins" => {
                 let was = { let mut n = 0; with(|a| n = a.cfg.apps_view); n };

@@ -1,6 +1,6 @@
 //! 多显示器：每块屏一个 View（顶栏、Dock、弹出面板、占位、全屏状态）。
 //! App 里平时放着「主位」那块屏的数据，其余的在 rest；处理别的屏时临时换进来，做法与 in_prefs 相同。
-//! 托盘、灵动岛、通知横幅、设置窗口只在主位上。
+//! 托盘、灵动岛、通知横幅只在主位上。设置窗口由主位管理，位置和缩放跟随所在屏。
 use crate::app::App;
 use crate::bar::Bar;
 use crate::config::Config;
@@ -176,7 +176,7 @@ pub struct View {
     pub closed_at: Option<(u32, Instant)>,
 }
 impl View {
-    fn new(g: &Gfx, i: &Info) -> windows::core::Result<View> {
+    pub(crate) fn new(g: &Gfx, i: &Info) -> windows::core::Result<View> {
         let (bar, dock) = (Bar::new(g, i.scale)?, Dock::new(g, i.scale)?);
         let top = ctl_window(w!("top"))?;
         let edge = [top, match ctl_window(w!("bottom")) { Ok(h) => h, Err(e) => { unsafe { let _ = DestroyWindow(top); } return Err(e); } }];

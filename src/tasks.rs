@@ -21,6 +21,9 @@ pub type Pixels = (u32, Vec<u8>);
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Win {
     pub hwnd: isize,
+    pub pid: u32,
+    pub other_desktop: bool,
+    pub z_order: usize,
     /// 归组键：打包应用用 AUMID，桌面应用用小写 exe 路径，网页应用两者相加，Java / Python 程序见 Prog
     pub key: String,
     pub exe: String,
@@ -337,7 +340,7 @@ impl Tasks {
             // 商店版 Python 不能直接从安装目录打开
             let open = prog.as_ref().filter(|p| !p.0.args.is_empty() && !exe.to_lowercase().contains("\\windowsapps\\")).map(|p| (p.1.clone(), p.0.args.clone())).unwrap_or_default();
             let key = prog.map(|p| p.0.key).unwrap_or_else(|| key_for(&exe, &aumid));
-            out.push(Win { hwnd: id, key, exe, aumid, title, mon: crate::view::note_mon(id), away, open });
+            out.push(Win { hwnd: id, pid, other_desktop: away, z_order: out.len(), key, exe, aumid, title, mon: crate::view::note_mon(id), away, open });
         }
         self.cache.retain(|k, _| out.iter().any(|w| w.hwnd == *k));
         crate::view::keep_mons(|k| out.iter().any(|w| w.hwnd == k));
@@ -1370,7 +1373,10 @@ pub fn shoot(h: isize) {
             if unsafe { IsIconic(w) }.as_bool() || crate::fx::is_faded(w) { continue; }
             if let Some(s) = snapshot(h) {
                 let mut g = SHOTS.lock().unwrap();
-                if shots_enabled() { g.get_or_insert_with(HashMap::new).insert(h, s); }
+                if !shots_enabled() { continue; }
+                g.get_or_insert_with(HashMap::new).insert(h, s);
+                drop(g);
+                crate::switcher::shot_ready(h);
             }
         });
         tx

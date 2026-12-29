@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 pub enum K { Apps, App, Sep, Bin, Plug, Prefs, /** 几个图标叠成的一组，成员在 kids 里 */ Group }
 
 #[derive(Clone, Debug)]
-pub struct Item { pub k: K, pub key: String, pub name: String, pub target: String, pub args: String, pub icon: String, pub pinned: bool, pub wins: Vec<isize>, pub exe: String, pub aumid: String, pub tray: bool, /** 属于哪个分组，空的是单独一个 */ pub group: String, pub kids: Vec<Item> }
+pub struct Item { pub k: K, pub key: String, pub name: String, /** 名字是借首个窗口的标题，那扇窗关掉或改名后也不更新 */ pub borrowed: bool, pub target: String, pub args: String, pub icon: String, pub pinned: bool, pub wins: Vec<isize>, pub exe: String, pub aumid: String, pub tray: bool, /** 属于哪个分组，空的是单独一个 */ pub group: String, pub kids: Vec<Item> }
 
 /// 逐个应用看：分组里的也算
 pub fn flat(v: &[Item]) -> impl Iterator<Item = &Item> { v.iter().flat_map(|i| if i.k == K::Group { &i.kids[..] } else { std::slice::from_ref(i) }) }
@@ -44,7 +44,7 @@ impl Item {
     pub fn pack(kids: Vec<Item>) -> Item {
         let id = kids.first().map(|i| i.group.clone()).unwrap_or_default();
         let name = kids.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(" · ");
-        Item { k: K::Group, key: format!("#group:{id}"), name, target: String::new(), args: String::new(), icon: String::new(), pinned: true, wins: kids.iter().flat_map(|i| i.wins.clone()).collect(), exe: String::new(), aumid: String::new(), tray: kids.iter().any(|i| i.tray), group: id, kids }
+        Item { k: K::Group, key: format!("#group:{id}"), name, borrowed: false, target: String::new(), args: String::new(), icon: String::new(), pinned: true, wins: kids.iter().flat_map(|i| i.wins.clone()).collect(), exe: String::new(), aumid: String::new(), tray: kids.iter().any(|i| i.tray), group: id, kids }
     }
     /// 分组里窗口 h 所属的那个应用；不是分组就是自己
     pub fn of(&self, h: isize) -> &Item { self.kids.iter().find(|i| i.wins.contains(&h)).unwrap_or(self) }
@@ -327,6 +327,14 @@ impl Dock {
     fn plate_h(c: &Opts) -> f32 { c.icon + PAD + FOOT + c.dock_h }
     /// 需要向系统申请保留的高度
     pub fn reserve(&self, c: &Opts) -> f32 { Self::plate_h(c) + c.margin + c.margin.min(6.0) }
+    pub(crate) fn area(&self, c: &Opts, q: RECT, s: f32) -> RECT {
+        let t = (self.reserve(c) * s) as i32;
+        let (a, n) = ((self.plate.x * s) as i32, (self.plate.w * s) as i32);
+        match c.dock_pos {
+            0 => { let b = q.bottom - (c.bar_bot() * s).round() as i32; RECT { left: self.surf.x + a, right: self.surf.x + a + n, top: b - t, bottom: b } }
+            p => { let (l, r) = if p == 1 { (q.left, q.left + t) } else { (q.right - t, q.right) }; RECT { left: l, right: r, top: self.surf.y + a, bottom: self.surf.y + a + n } }
+        }
+    }
     fn size(k: K, c: &Opts) -> f32 { if k == K::Sep { SEP } else { c.icon + c.gap + if c.finish == TILES { 10.0 } else { 0.0 } } }
     fn base(&self, c: &Opts) -> f32 { self.items.iter().map(|i| Self::size(i.k, c)).sum::<f32>() }
     /// 静止时底板宽度：内容宽度与「最小宽度」设置取大者
@@ -563,7 +571,7 @@ impl App {
         let mut old = unfold(std::mem::take(&mut self.dock.items));
         let mut order = keep_order(&self.dock.order, &old.iter().filter(|i| i.k == K::App).map(|i| i.key.as_str()).collect::<Vec<_>>());
         old.append(&mut self.dock.others);
-        let mk = |k, name: &str, key: &str| Item { k, key: key.into(), name: name.into(), target: String::new(), args: String::new(), icon: String::new(), pinned: true, wins: vec![], exe: String::new(), aumid: String::new(), tray: false, group: String::new(), kids: vec![] };
+        let mk = |k, name: &str, key: &str| Item { k, key: key.into(), name: name.into(), borrowed: false, target: String::new(), args: String::new(), icon: String::new(), pinned: true, wins: vec![], exe: String::new(), aumid: String::new(), tray: false, group: String::new(), kids: vec![] };
         let mut v = vec![];
         if self.cfg.apps_button { v.push(mk(K::Apps, t!("dock.apps"), "#apps")); }
         for p in &self.cfg.pins {
@@ -580,10 +588,10 @@ impl App {
                 Some(i) => { i.wins.push(w.hwnd); if i.exe.is_empty() { i.exe = w.exe.clone(); i.aumid = w.aumid.clone(); } }
                 None => {
                     let target = if !w.open.0.is_empty() { w.open.0.clone() } else if w.key.contains('|') { w.exe.clone() } else if w.aumid.contains('!') { format!("shell:AppsFolder\\{}", w.aumid) } else { w.exe.clone() };
-                    let name = old.iter().find(|i| i.key == w.key).map(|i| i.name.clone())
-                        .or_else(|| if w.key.contains('|') { Some(w.title.clone()) } else { tasks::display_name(&target) })
-                        .filter(|s| !s.is_empty()).unwrap_or_else(|| w.title.clone());
-                    (if w.away { &mut others } else { &mut running }).push(Item { k: K::App, key: w.key.clone(), name, target, args: w.open.1.clone(), icon: String::new(), pinned: false, wins: vec![w.hwnd], exe: w.exe.clone(), aumid: w.aumid.clone(), tray: false, group: String::new(), kids: vec![] });
+                    let (name, borrowed) = old.iter().find(|i| i.key == w.key && !i.name.is_empty()).map(|i| (i.name.clone(), i.borrowed))
+                        .or_else(|| if w.key.contains('|') { None } else { tasks::display_name(&target).filter(|s| !s.is_empty()).map(|s| (s, false)) })
+                        .unwrap_or_else(|| (w.title.clone(), true));
+                    (if w.away { &mut others } else { &mut running }).push(Item { k: K::App, key: w.key.clone(), name, borrowed, target, args: w.open.1.clone(), icon: String::new(), pinned: false, wins: vec![w.hwnd], exe: w.exe.clone(), aumid: w.aumid.clone(), tray: false, group: String::new(), kids: vec![] });
                 }
             }
         }
@@ -661,13 +669,7 @@ impl App {
 
     /// Dock 完全露出时占的屏幕区域（物理像素）
     pub fn dock_area(&self) -> RECT {
-        let (s, q, d) = (self.scale, self.screen, &self.dock);
-        let t = (d.reserve(&self.cfg) * s) as i32;
-        let (a, n) = ((d.plate.x * s) as i32, (d.plate.w * s) as i32);
-        match self.cfg.dock_pos {
-            0 => { let b = q.bottom - (self.cfg.bar_bot() * s).round() as i32; RECT { left: d.surf.x + a, right: d.surf.x + a + n, top: b - t, bottom: b } }
-            p => { let (l, r) = if p == 1 { (q.left, q.left + t) } else { (q.right - t, q.right) }; RECT { left: l, right: r, top: d.surf.y + a, bottom: d.surf.y + a + n } }
-        }
+        self.dock.area(&self.cfg, self.screen, self.scale)
     }
     /// 屏幕边缘感应条，只在 Dock 收起或正在收起时留着：露出来以后还留着，会和 Dock 抢鼠标，来回弹出、收起。
     /// 和底板一样长：更长的话，停在底板两端外面会叫出 Dock，却又不算在 Dock 上
@@ -1930,7 +1932,7 @@ mod tests {
 #[cfg(test)]
 mod groups {
     use super::*;
-    fn app(n: &str, group: &str) -> Item { Item { k: K::App, key: n.into(), name: n.into(), target: format!("{n}.exe"), args: String::new(), icon: String::new(), pinned: true, wins: vec![], exe: String::new(), aumid: String::new(), tray: false, group: group.into(), kids: vec![] } }
+    fn app(n: &str, group: &str) -> Item { Item { k: K::App, key: n.into(), name: n.into(), borrowed: false, target: format!("{n}.exe"), args: String::new(), icon: String::new(), pinned: true, wins: vec![], exe: String::new(), aumid: String::new(), tray: false, group: group.into(), kids: vec![] } }
     fn names(v: &[Item]) -> Vec<String> { v.iter().map(|i| i.name.clone()).collect() }
     #[test]
     fn folds_and_unfolds() {
